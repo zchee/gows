@@ -245,6 +245,10 @@ func TestUpgradeHTTPNetConn(t *testing.T) {
 		if &hs.Buffered[0] == &readAhead[0] {
 			t.Fatal("Buffered aliases the hijacked reader's buffer")
 		}
+		rest, err := io.ReadAll(nc)
+		if want := frame[len(prefix):]; err != nil || !bytes.Equal(rest, want) {
+			t.Fatalf("frame remainder on hijacked conn = %x, err %v; want %x and no error", rest, err, want)
+		}
 	})
 
 	tests := map[string]struct{ pipelined bool }{
