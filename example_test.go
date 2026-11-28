@@ -27,25 +27,31 @@ import (
 	"github.com/zchee/gows"
 )
 
+const exampleTimeout = 5 * time.Second
+
 func greeting(w http.ResponseWriter, r *http.Request) {
 	c, _, err := gows.UpgradeHTTP(w, r)
 	if err != nil {
 		return
 	}
 	defer c.CloseNow()
-	_ = c.WriteMessage(gows.OpcodeText, []byte("hello"))
+	ctx, cancel := context.WithTimeout(r.Context(), exampleTimeout)
+	defer cancel()
+	_ = c.WriteMessageContext(ctx, gows.OpcodeText, []byte("hello"))
 }
 
 func ExampleDial() {
 	srv := httptest.NewServer(http.HandlerFunc(greeting))
 	defer srv.Close()
 
-	c, _, err := gows.Dial(context.Background(), "ws://"+srv.Listener.Addr().String(), gows.WithReadLimit(1<<20))
+	ctx, cancel := context.WithTimeout(context.Background(), exampleTimeout)
+	defer cancel()
+	c, _, err := gows.Dial(ctx, "ws://"+srv.Listener.Addr().String(), gows.WithReadLimit(1<<20))
 	if err != nil {
 		panic(err)
 	}
 	defer c.CloseNow()
-	_, msg, err := c.ReadMessage()
+	_, msg, err := c.ReadMessageContext(ctx)
 	if err != nil {
 		panic(err)
 	}
@@ -61,7 +67,9 @@ func ExampleDialer_Dial_httpClient() {
 
 	// The supplied client trusts the server's TLS certificate.
 	d := gows.Dialer{HTTPClient: srv.Client(), MaxErrorBodyBytes: 256}
-	c, _, err := d.Dial(context.Background(), "wss://"+srv.Listener.Addr().String()+"/room")
+	ctx, cancel := context.WithTimeout(context.Background(), exampleTimeout)
+	defer cancel()
+	c, _, err := d.Dial(ctx, "wss://"+srv.Listener.Addr().String()+"/room")
 	if refused, ok := errors.AsType[*gows.UnexpectedStatusError](err); ok {
 		fmt.Printf("HTTP %d: %s", refused.StatusCode, refused.Body)
 		return
@@ -78,14 +86,16 @@ func ExampleDialer_DialNetConn() {
 	defer srv.Close()
 
 	var d gows.Dialer
-	nc, hs, err := d.DialNetConn(context.Background(), "ws://"+srv.Listener.Addr().String())
+	ctx, cancel := context.WithTimeout(context.Background(), exampleTimeout)
+	defer cancel()
+	nc, hs, err := d.DialNetConn(ctx, "ws://"+srv.Listener.Addr().String())
 	if err != nil {
 		panic(err)
 	}
 	// WithHandshake preserves any frame bytes already read during the upgrade.
 	c := gows.NewClientConn(nc, gows.WithHandshake(hs))
 	defer c.CloseNow()
-	_, msg, err := c.ReadMessage()
+	_, msg, err := c.ReadMessageContext(ctx)
 	if err != nil {
 		panic(err)
 	}
@@ -99,10 +109,14 @@ func ExampleUpgrader_Upgrade() {
 		panic(err)
 	}
 	defer ln.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), exampleTimeout)
+	defer cancel()
 	clientDone := make(chan error, 1)
 	go func() {
-		c, _, err := gows.Dial(context.Background(), "ws://"+ln.Addr().String()+"/chat")
-		if err == nil {
+		c, _, err := gows.Dial(ctx, "ws://"+ln.Addr().String()+"/chat")
+		if err != nil {
+			ln.Close() // Unblock Accept if the dial failed before connecting.
+		} else {
 			err = c.CloseNow()
 		}
 		clientDone <- err
@@ -110,6 +124,10 @@ func ExampleUpgrader_Upgrade() {
 
 	nc, err := ln.Accept()
 	if err != nil {
+		panic(err)
+	}
+	if err := nc.SetDeadline(time.Now().Add(exampleTimeout)); err != nil {
+		nc.Close()
 		panic(err)
 	}
 	var up gows.Upgrader
@@ -134,6 +152,9 @@ func ExampleUpgrader_UpgradeHTTP() {
 			return
 		}
 		defer c.CloseNow()
+		if err := c.NetConn().SetDeadline(time.Now().Add(exampleTimeout)); err != nil {
+			return
+		}
 		_ = c.Serve(func(op gows.Opcode, msg []byte) error {
 			return c.WriteMessageBuffered(op, msg)
 		})
@@ -141,15 +162,17 @@ func ExampleUpgrader_UpgradeHTTP() {
 	defer srv.Close()
 
 	d := gows.Dialer{Subprotocols: []string{"chat"}}
-	c, hs, err := d.Dial(context.Background(), "ws://"+srv.Listener.Addr().String())
+	ctx, cancel := context.WithTimeout(context.Background(), exampleTimeout)
+	defer cancel()
+	c, hs, err := d.Dial(ctx, "ws://"+srv.Listener.Addr().String())
 	if err != nil {
 		panic(err)
 	}
 	defer c.CloseNow()
-	if err := c.WriteMessage(gows.OpcodeText, []byte("hi")); err != nil {
+	if err := c.WriteMessageContext(ctx, gows.OpcodeText, []byte("hi")); err != nil {
 		panic(err)
 	}
-	_, msg, err := c.ReadMessage()
+	_, msg, err := c.ReadMessageContext(ctx)
 	if err != nil {
 		panic(err)
 	}
@@ -161,14 +184,13 @@ func ExampleConn_Close() {
 	a, b := net.Pipe()
 	c, peer := gows.NewClientConn(a), gows.NewServerConn(b)
 	defer peer.CloseNow()
+	ctx, cancel := context.WithTimeout(context.Background(), exampleTimeout)
+	defer cancel()
 	peerErr := make(chan error, 1)
 	go func() {
-		_, _, err := peer.ReadMessage() // Reading a Close frame sends the reply.
+		_, _, err := peer.ReadMessageContext(ctx) // Reading a Close frame sends the reply.
 		peerErr <- err
 	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
 	if err := c.Close(ctx, gows.CloseNormalClosure, "bye"); err != nil {
 		panic(err)
 	}
@@ -185,9 +207,11 @@ func ExampleConn_CloseNow() {
 	a, peer := net.Pipe()
 	defer peer.Close()
 	c := gows.NewClientConn(a)
+	ctx, cancel := context.WithTimeout(context.Background(), exampleTimeout)
+	defer cancel()
 	readErr := make(chan error, 1)
 	go func() {
-		_, _, err := c.ReadMessage()
+		_, _, err := c.ReadMessageContext(ctx)
 		readErr <- err
 	}()
 
@@ -202,7 +226,9 @@ func ExampleConn_CloseNow() {
 func ExampleConn_NetConn() {
 	srv := httptest.NewServer(http.HandlerFunc(greeting))
 	defer srv.Close()
-	c, _, err := gows.Dial(context.Background(), "ws://"+srv.Listener.Addr().String())
+	ctx, cancel := context.WithTimeout(context.Background(), exampleTimeout)
+	defer cancel()
+	c, _, err := gows.Dial(ctx, "ws://"+srv.Listener.Addr().String())
 	if err != nil {
 		panic(err)
 	}
