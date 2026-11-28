@@ -267,14 +267,15 @@ func WithCloseTimeout(d time.Duration) ConnOption {
 	}
 }
 
-// WithCompression enables or disables permessage-deflate (RFC 7692)
-// framing for this Conn: an inbound message whose first frame carries
-// RSV1 is decompressed before [Conn.ReadMessage] returns it, and an
-// outbound data message at or above the compression threshold is
-// compressed and sent with RSV1 set.
+// WithCompression enables or disables permessage-deflate (RFC 7692) on the Conn.
+// When enabled, [Conn.ReadMessage] decompresses compressed messages and
+// [Conn.WriteMessage] attempts compression for data messages at or above the
+// compression threshold when outgoing compression is available. If the active
+// backend cannot honor the outgoing window, the message can be sent uncompressed.
 //
-// For a gows handshake, use [WithHandshake] instead: it applies the peer's
-// negotiated compression settings, including context takeover.
+// When passing a gows handshake to [NewClientConn] or [NewServerConn], use
+// [WithHandshake] instead. Dial and upgrade methods that return a [Conn]
+// apply the negotiated settings after caller options.
 func WithCompression(enabled bool) ConnOption {
 	return func(c *connConfig) {
 		c.compression = enabled

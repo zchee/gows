@@ -107,34 +107,29 @@ func (d *Dialer) Dial(ctx context.Context, rawURL string, opts ...ConnOption) (*
 
 // DialNetConn performs the client side of a WebSocket opening handshake
 // (RFC 6455 §4.1) to rawURL, which must have scheme "ws" or "wss"
-// (otherwise [ErrNotWebSocketScheme]). It connects (via
+// (otherwise [ErrNotWebSocketScheme]). On the native path it connects (via
 // [Dialer.NetDial] if set, else [net.Dialer.DialContext]), performs a
 // TLS handshake for "wss" (via [Dialer.TLSConfig], defaulting
 // ServerName to the URL's hostname), writes the handshake request, and
 // validates the response: status 101, an Upgrade header containing
 // "websocket", a Connection header containing the "Upgrade" token, and a
 // Sec-WebSocket-Accept header matching the value computed from the
-// Sec-WebSocket-Key this call generated. If the response selects a
-// Sec-WebSocket-Protocol not in [Dialer.Subprotocols], the handshake fails with
-// [ErrUnrequestedSubprotocol]. A well-formed response status other than
-// 101 fails with a [*UnexpectedStatusError] (matching
-// [ErrUnexpectedStatus]) carrying the numeric status, the response
-// headers, and -- only when [Dialer.MaxErrorBodyBytes] is positive -- up to
-// that many bytes of the response body.
+// Sec-WebSocket-Key this call generated. A 101 that passes these checks but
+// selects a subprotocol not in [Dialer.Subprotocols] fails with
+// [ErrUnrequestedSubprotocol]. If the dial ends because the server refused
+// the upgrade with a non-101 status, the error includes an
+// [*UnexpectedStatusError] matching [ErrUnexpectedStatus]. It carries the
+// status code, the response header map retained by net/http when available,
+// and up to [Dialer.MaxErrorBodyBytes] bytes of body if that limit is positive.
 //
-// ctx governs every phase of the exchange, not just the TCP dial: the
-// proxy CONNECT, the TLS handshake, the request write, the
-// response-header read, and each redirect hop. Its deadline, if any, is
-// applied to the connection, and its cancellation force-closes the
-// connection to interrupt whichever phase is in flight -- also on a ctx
-// with no deadline. When ctx ends the dial early, DialNetConn returns an error
-// wrapping both ctx.Err and any distinct cancellation cause, so
-// errors.Is matches [context.Canceled], [context.DeadlineExceeded], and
-// a [context.WithCancelCause] cause. An already-ended ctx fails before
-// any network I/O. On success, the ctx-derived deadline is cleared from
-// the returned net.Conn, and the cancellation callback is stopped and
-// fully synchronized, before DialNetConn returns -- a late callback can never
-// close a connection the caller owns.
+// An already-ended ctx prevents the native TCP dial or the call to HTTPClient.Do.
+// On each native hop, including redirects, DialNetConn passes ctx to the TCP
+// dial and applies its deadline, if any, to the connection. Cancellation closes
+// the connection to interrupt handshake I/O, including proxy CONNECT, even if
+// ctx has no deadline. If ctx interrupts native dial or handshake I/O, the
+// error matches ctx.Err(). On success, DialNetConn stops its cancellation
+// callback and clears the handshake deadline before handing the connection to
+// the caller.
 //
 // [Dialer.HTTPHeader] adds extra request headers from a snapshot taken
 // before any network I/O; [Dialer.Proxy] selects an HTTP proxy; and
@@ -144,8 +139,9 @@ func (d *Dialer) Dial(ctx context.Context, rawURL string, opts ...ConnOption) (*
 // With [Dialer.HTTPClient] set, DialNetConn sends the handshake request through
 // that client instead of connecting itself: dialing, TLS, proxying, and
 // redirects are the client's, and ctx and the client's Timeout bound the
-// handshake only. net/http parses the response, and the handshake fields
-// of its 101 go through the same checks as above. See the field's
+// handshake only. The standard HTTP transport handles informational responses
+// before the 101; DialNetConn checks the final response. A 101 goes through
+// the same handshake checks as on the native path. See the field's
 // documentation for the responses whose outcome differs by path and for
 // the returned connection.
 //
