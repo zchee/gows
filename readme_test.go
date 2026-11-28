@@ -36,7 +36,7 @@ func TestREADMECodeBlocksCompile(t *testing.T) {
 		t.Fatal(err)
 	}
 	startFence := regexp.MustCompile("(?m)^ {0,3}```go[ \t]*\r?\n")
-	goFence := regexp.MustCompile("(?m)^[ \t>]*(?:`{3,}|~{3,})[ \t]*go(?:[ \t][^\r\n]*)?\r?(?:\n|$)")
+	goFence := regexp.MustCompile("(?m)^.*(?:`{3,}|~{3,})[ \t]*go(?:[ \t][^\r\n]*)?\r?(?:\n|$)")
 	for _, match := range goFence.FindAllIndex(readme, -1) {
 		if !startFence.Match(readme[match[0]:match[1]]) {
 			line := 1 + bytes.Count(readme[:match[0]], []byte{'\n'})
