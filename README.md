@@ -321,6 +321,9 @@ buffered past the handshake first, so the returned `Handshake.Buffered` is nil.
 Pass connection options such as `WithReadLimit` to any of the three calls;
 options cannot override the buffered bytes or negotiated compression settings.
 
+[`TestREADMECodeBlocksCompile`](readme_test.go) checks that every Go example
+in this README compiles against the local module.
+
 ### Server (`net.Conn`)
 
 On a connection from your listener, `Upgrader.Upgrade` performs the handshake.
