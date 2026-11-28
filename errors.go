@@ -231,8 +231,8 @@ var (
 	ErrMalformedHeader = errors.New("gows: extra handshake header is malformed")
 	// ErrCloseTimeout indicates that [Conn.Close] exhausted its
 	// [WithCloseTimeout] budget while writing the Close frame or
-	// waiting for the peer's reply. If the Close-frame write timed out, the
-	// returned error also wraps the retained write error. When the context's
+	// waiting for the peer's reply. If Close's own send caused this timeout,
+	// the returned error also wraps the send error. When the context's
 	// deadline expires instead, Close returns the context error and
 	// cause, not this sentinel. In either case the connection is closed.
 	ErrCloseTimeout = errors.New("gows: closing handshake timed out")

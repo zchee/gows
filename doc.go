@@ -43,8 +43,8 @@
 // the pending batch. Use
 // [Conn.WritePreparedMessage] to broadcast the same [PreparedMessage] on
 // multiple server connections. If a transport write fails and gows retains the
-// error, it starts closing the transport. The retained error matches both its
-// cause and [net.ErrClosed], and in message mode later [Conn.WriteMessage]
+// error, it starts closing the transport. The retained error wraps its cause and
+// matches [net.ErrClosed], and in message mode later [Conn.WriteMessage]
 // calls return it. To work with individual
 // frames instead, use [Conn.ReadFrame] and [Conn.WriteFrame]; frame and
 // message methods cannot be mixed on the same Conn.

@@ -101,8 +101,9 @@ func (c *Conn) readMessageContext(ctx context.Context) (Opcode, []byte, error) {
 // [Conn.Close], which returns nil. A ctx that has already ended fails the
 // call the same way without any I/O and without closing the connection, even
 // if a previous write failed. A write interrupted by cancellation does not
-// retain the transport error. Later data writes fail with [net.ErrClosed]; if
-// a failure was retained before cancellation, they return that same error. The
+// retain the transport error. After cancellation closes the connection,
+// message-mode [Conn.WriteMessage] calls return an error matching [net.ErrClosed],
+// preserving any previously retained write failure. The
 // cancellation callback is stopped, and waited for if it has started, before
 // WriteMessageContext returns, so a ctx that ends after a successful return
 // never closes the connection.

@@ -562,8 +562,9 @@ connection, call `hs.Release()` when finished with `hs.RawPath()` and `hs.RawQue
   context deadline, or `WithCloseTimeout` if there is no deadline. Do not change
   transport deadlines during the handshake.
 - **Graceful, message mode with another goroutine reading:** call `c.WriteClose(code, reason)`.
-  It only writes the frame; keep the reader running until it observes the
-  peer's `*gows.CloseError`. The received reason is in `Reason`, not the error text.
+  It does not wait for a reply. With `ReadMessage`, read until an error;
+  a peer Close returns `*gows.CloseError`. The received reason is in `Reason`,
+  not the error text.
 - **Graceful, frame mode:** send the Close with `WriteFrame`. Once `ReadFrame`
   has returned the peer's Close frame and your Close has been sent, call `CloseNow`.
 - **Abrupt, either mode:** `c.CloseNow()` closes the transport without sending
@@ -573,8 +574,8 @@ connection, call `hs.Release()` when finished with `hs.RawPath()` and `hs.RawQue
   release them after the reader has stopped.
 
 Do not retry a failed transport write on the same connection. If gows retained
-the error, later message-mode `WriteMessage` calls return it. Use `errors.Is`
-to match a retained error against both its cause and `net.ErrClosed`.
+the error, later message-mode `WriteMessage` calls return it. A retained error
+wraps its cause and matches `net.ErrClosed`.
 An empty message-mode `Flush` still
 returns nil. A graceful `Close` on an already closed message-mode connection
 returns nil; it does not report an earlier write failure.

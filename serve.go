@@ -272,7 +272,7 @@ func (c *Conn) discardBuffered() {
 // mutex. An empty batch returns nil even after a write failure. A non-empty
 // batch on a closed connection is discarded; Flush returns the retained write
 // error if there is one, or a closed-connection error matching [net.ErrClosed].
-// A transport failure during Flush is retained as for [Conn.WriteMessage].
+// Flush handles transport failures like [Conn.WriteMessage].
 func (c *Conn) Flush() error {
 	if err := c.selectMode(connModeMessage); err != nil {
 		return err

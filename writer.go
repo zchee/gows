@@ -57,8 +57,9 @@ import (
 // frame write (including the automatic Pong and Close replies issued by the
 // read path), so concurrent messages never interleave on the wire; see
 // [Conn] for the full write-side contract. It returns [ErrWriterBusy] without
-// writing while a [Conn.NextWriter] stream is open and the Conn can still write
-// data. A retained write error or a closed-connection error takes precedence.
+// writing the new message while a [Conn.NextWriter] stream is open and the Conn
+// can still write data. A retained write error or a closed-connection error takes
+// precedence.
 func (c *Conn) WriteMessage(op Opcode, p []byte) error {
 	if err := c.selectMode(connModeMessage); err != nil {
 		return err
@@ -396,14 +397,14 @@ type messageWriter struct {
 // Concurrency: each fragment is written under the Conn's write lock, so the
 // read path's automatic Pong/Close replies and a concurrent [Conn.WriteClose]
 // remain safe and may interleave between this message's fragments (RFC 6455
-// §5.4 permits control frames between fragments). A data message cannot: a
-// concurrent [Conn.WriteMessage], [Conn.WriteMessageBuffered],
-// [Conn.WritePreparedMessage], or second NextWriter, from any goroutine,
-// returns [ErrWriterBusy] while this writer is open and the Conn can still
-// write data. A fragment transport failure, or a compression or framing
-// failure after a fragment was sent, ends writes on an open Conn: the writer
-// and subsequent data writes return the same error (see [Conn]). Before the
-// first fragment, a compression or framing error affects only this writer;
+// §5.4 permits control frames between fragments). A data message cannot: an
+// otherwise valid [Conn.WriteMessage], [Conn.WriteMessageBuffered],
+// [Conn.WritePreparedMessage] (on a server), or second NextWriter from any
+// goroutine returns [ErrWriterBusy] while this writer is open and the Conn can
+// still write data. A fragment transport failure, or a compression or framing
+// failure after a fragment was sent, ends writes on an open Conn. Further
+// Write and Close calls on this writer return its error. Before the first
+// fragment, the connection does not retain a compression or framing error.
 // Close returns that error and frees the slot without sending a frame. Once
 // the Conn is closing, a compressor error likewise stays with the writer.
 //

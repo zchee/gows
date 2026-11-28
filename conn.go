@@ -66,7 +66,8 @@ const maxCoalescedWriteSize = 2 << 10
 // lock. While a NextWriter stream is open and the Conn can still write data,
 // otherwise valid calls to WriteMessage, WriteMessageBuffered,
 // WritePreparedMessage, and a second NextWriter return [ErrWriterBusy] without
-// writing. A retained write error or a closed-connection error takes precedence.
+// writing the new message. A retained write error or a closed-connection error
+// takes precedence.
 // Control frames (the read side's replies, WriteClose) may still go out
 // between the stream's fragments, as RFC 6455 §5.4 allows. The writer
 // NextWriter returns is itself for one goroutine. WriteMessageBuffered
@@ -75,11 +76,12 @@ const maxCoalescedWriteSize = 2 << 10
 // Serve handler error discards all of them. A deadline set with
 // [Conn.SetWriteDeadline] applies to every writer, including the read side's
 // automatic Pong. In message mode, a transport error or short write may
-// leave a partial frame on the wire. Unless interrupted by a local close,
-// the failing write returns an error matching both its cause and [net.ErrClosed],
-// and starts closing the transport without waiting for Close. Later data
-// writes return that same error. A failed automatic Pong ends the reader with
-// that error too. Validation errors and compression errors before anything
+// leave a partial frame on the wire. If gows retains the error, it starts
+// closing the transport without waiting for the transport's Close. The retained
+// error wraps its cause and matches [net.ErrClosed], and later [Conn.WriteMessage]
+// calls in message mode return it.
+// [Conn.ReadMessage] can also return a retained error from writing an automatic
+// Pong. Validation errors and compression errors before anything
 // is written do not close the connection.
 //
 // [Conn.Close] participates in the read
@@ -562,11 +564,11 @@ func (c *Conn) closeTransport() {
 // [net.ErrClosed]. Complete buffered messages or frames can still be read. When
 // a read needs more bytes, a message reader reports an error matching
 // [net.ErrClosed]; [Conn.ReadFrame] reports the transport's own error.
-// Later data writes in the selected mode and a valid message-mode
-// [Conn.WriteClose] return the same abrupt-close error, or the original write
-// failure if one was retained before CloseNow. An empty [Conn.Flush] returns
-// nil in message mode. A Write to an open [Conn.NextWriter] stream that only
-// fills its buffer still succeeds; the error appears at its next flush or Close.
+// CloseNow preserves a retained write failure; otherwise it records an
+// abrupt-close error. In message mode, [Conn.WriteMessage] and [Conn.WriteClose]
+// with valid arguments return the recorded error. In frame mode, [Conn.WriteFrame]
+// returns it. An empty [Conn.Flush] returns nil in message mode. A stream Write
+// that only buffers data can still succeed.
 //
 // CloseNow does not release buffers or invalidate a [Conn.ReadFrame] payload.
 // The reader releases the buffers when it observes the closed transport. Once
@@ -639,8 +641,7 @@ var errClosedNow = fmt.Errorf("gows: connection closed abruptly: %w", net.ErrClo
 // abrupt-close error recorded by [Conn.CloseNow], without writing. Otherwise,
 // if a Close frame was sent or teardown has finished, WriteClose returns nil.
 // If teardown has closed the transport but has not yet finished, the write can
-// still fail. As with [Conn.WriteMessage], a transport failure not caused by a
-// local close is retained and matches [net.ErrClosed].
+// still fail. A retained transport error wraps its cause and matches [net.ErrClosed].
 //
 // Like every frame write, WriteClose blocks until the frame is written
 // or the connection's write deadline expires; bound it with
@@ -854,7 +855,8 @@ func (c *Conn) closedWriteErr() error {
 	return errWriteClosed
 }
 
-// retainWriteError records a failed write under wmu before notifying the reader.
+// retainWriteError preserves an existing werr. If neither werr nor closedNow
+// is set, it records the failure under wmu and starts closing the transport.
 // Closing a TLS transport can block sending close_notify; neither this writer
 // nor the next one should wait for it.
 func (c *Conn) retainWriteError(cause error) error {
