@@ -207,11 +207,9 @@ func ExampleConn_CloseNow() {
 	a, peer := net.Pipe()
 	defer peer.Close()
 	c := gows.NewClientConn(a)
-	ctx, cancel := context.WithTimeout(context.Background(), exampleTimeout)
-	defer cancel()
 	readErr := make(chan error, 1)
 	go func() {
-		_, _, err := c.ReadMessageContext(ctx)
+		_, _, err := c.ReadMessage()
 		readErr <- err
 	}()
 
@@ -219,7 +217,12 @@ func ExampleConn_CloseNow() {
 	if err := c.CloseNow(); err != nil {
 		panic(err)
 	}
-	fmt.Println("reader closed:", errors.Is(<-readErr, net.ErrClosed))
+	select {
+	case err := <-readErr:
+		fmt.Println("reader closed:", errors.Is(err, net.ErrClosed))
+	case <-time.After(exampleTimeout):
+		panic("reader did not return after CloseNow")
+	}
 	// Output: reader closed: true
 }
 
