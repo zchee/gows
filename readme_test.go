@@ -36,11 +36,11 @@ func TestREADMECodeBlocksCompile(t *testing.T) {
 		t.Fatal(err)
 	}
 	startFence := regexp.MustCompile("(?m)^ {0,3}```go[ \t]*\r?\n")
-	goFence := regexp.MustCompile("(?m)^ {0,3}(?:`{3,}|~{3,})[ \t]*go(?:[ \t][^\r\n]*)?\r?(?:\n|$)")
+	goFence := regexp.MustCompile("(?m)^[ \t>]*(?:`{3,}|~{3,})[ \t]*go(?:[ \t][^\r\n]*)?\r?(?:\n|$)")
 	for _, match := range goFence.FindAllIndex(readme, -1) {
 		if !startFence.Match(readme[match[0]:match[1]]) {
 			line := 1 + bytes.Count(readme[:match[0]], []byte{'\n'})
-			t.Fatalf("README.md:%d: unsupported Go fence; open the example with ```go", line)
+			t.Fatalf("README.md:%d: every Go example must be a top-level block opened with exactly three backticks followed by go", line)
 		}
 	}
 	blocks := startFence.Split(string(readme), -1)[1:]
