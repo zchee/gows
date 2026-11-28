@@ -344,7 +344,7 @@ func main() {
 
 func serve(conn net.Conn) {
 	up := gows.Upgrader{EnableCompression: true}
-	hs, err := up.Upgrade(conn)
+	hs, err := up.Handshake(conn)
 	if err != nil {
 		conn.Close()
 		return
@@ -374,7 +374,7 @@ benchmark numbers above were measured with:
 ```go
 func serve(conn net.Conn) {
 	up := gows.Upgrader{EnableCompression: true}
-	hs, err := up.Upgrade(conn)
+	hs, err := up.Handshake(conn)
 	if err != nil {
 		conn.Close()
 		return
@@ -413,7 +413,7 @@ func main() {
 }
 
 func handleWS(w http.ResponseWriter, r *http.Request) {
-	conn, hs, err := gows.UpgradeHTTP(w, r)
+	conn, hs, err := (&gows.Upgrader{}).UpgradeHTTPNetConn(w, r)
 	if err != nil {
 		return
 	}

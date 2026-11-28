@@ -83,7 +83,7 @@ func newSessionServer(t *testing.T) *httptest.Server {
 			_, _ = w.Write([]byte(sessionRefusal))
 			return
 		}
-		conn, hs, err := gows.UpgradeHTTP(w, r)
+		conn, hs, err := (&gows.Upgrader{}).UpgradeHTTPNetConn(w, r)
 		if err != nil {
 			t.Errorf("UpgradeHTTP: %v", err)
 			return

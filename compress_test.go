@@ -254,7 +254,7 @@ func TestUpgradeCompressionNegotiationWindowBits(t *testing.T) {
 
 	sc := &scriptConn{in: []byte(base)}
 	u := &Upgrader{EnableCompression: true, NegotiateWindowBits: true}
-	hs, err := u.Upgrade(sc)
+	hs, err := u.Handshake(sc)
 	if err != nil {
 		t.Fatalf("Upgrade: %v", err)
 	}
@@ -316,7 +316,7 @@ func TestUpgradeCompressionNegotiation(t *testing.T) {
 
 			sc := &scriptConn{in: []byte(req)}
 			u := &Upgrader{EnableCompression: tt.enableServer}
-			hs, err := u.Upgrade(sc)
+			hs, err := u.Handshake(sc)
 			if err != nil {
 				t.Fatalf("Upgrade: %v", err)
 			}
@@ -1120,7 +1120,7 @@ func TestUpgradeClientWindowBits(t *testing.T) {
 			u := &Upgrader{EnableCompression: true, ClientWindowBits: tt.clientWindowBits}
 			if tt.wantErr != nil {
 				sc := &scriptConn{in: []byte(base + "\r\n")}
-				_, err := u.Upgrade(sc)
+				_, err := u.Handshake(sc)
 				if !errors.Is(err, tt.wantErr) {
 					t.Fatalf("Upgrade err = %v, want %v", err, tt.wantErr)
 				}
@@ -1131,7 +1131,7 @@ func TestUpgradeClientWindowBits(t *testing.T) {
 			}
 			req := base + "Sec-WebSocket-Extensions: " + tt.extHeader + "\r\n\r\n"
 			sc := &scriptConn{in: []byte(req)}
-			hs, err := u.Upgrade(sc)
+			hs, err := u.Handshake(sc)
 			if err != nil {
 				t.Fatalf("Upgrade: %v", err)
 			}
@@ -1181,7 +1181,7 @@ func TestUpgradeTrustedClientWindowBitsHint(t *testing.T) {
 			req := base + "Sec-WebSocket-Extensions: " + tt.ext + "\r\n\r\n"
 			sc := &scriptConn{in: []byte(req)}
 			u := &Upgrader{EnableCompression: true, AllowContextTakeover: tt.takeover, ClientWindowBits: tt.clientBits, TrustClientWindowBitsHint: tt.trust}
-			hs, err := u.Upgrade(sc)
+			hs, err := u.Handshake(sc)
 			if err != nil {
 				t.Fatalf("Upgrade: %v", err)
 			}
@@ -1226,7 +1226,7 @@ func TestUpgradeResponseBytesFrozen(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			sc := &scriptConn{in: []byte(base + tt.ext + "\r\n")}
-			if _, err := tt.u.Upgrade(sc); err != nil {
+			if _, err := tt.u.Handshake(sc); err != nil {
 				t.Fatalf("Upgrade: %v", err)
 			}
 			if got := sc.out.String(); got != tt.want {
@@ -1251,7 +1251,7 @@ func TestUpgradeServerMaxWindowBitsPopulatesParams(t *testing.T) {
 		"\r\n"
 	sc := &scriptConn{in: []byte(req)}
 	u := &Upgrader{EnableCompression: true, NegotiateWindowBits: true}
-	hs, err := u.Upgrade(sc)
+	hs, err := u.Handshake(sc)
 	if err != nil {
 		t.Fatalf("Upgrade: %v", err)
 	}
@@ -1913,7 +1913,7 @@ func TestUpgraderDialerContextTakeoverIntegration(t *testing.T) {
 	serverHS := make(chan Handshake, 1)
 	go func() {
 		u := &Upgrader{EnableCompression: true, AllowContextTakeover: true}
-		hs, err := u.Upgrade(srvConn)
+		hs, err := u.Handshake(srvConn)
 		serverErr <- err
 		serverHS <- hs
 	}()

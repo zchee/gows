@@ -71,7 +71,7 @@ func TestUpgradeBufferedFrameHandoff(t *testing.T) {
 		err error
 	}
 	ready := make(chan result, 1)
-	go func() { u := Upgrader{}; hs, err := u.Upgrade(server); ready <- result{hs, err} }()
+	go func() { u := Upgrader{}; hs, err := u.Handshake(server); ready <- result{hs, err} }()
 	request := []byte("GET / HTTP/1.1\r\nHost: example.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
 	wire := clientFrame(true, OpcodeBinary, []byte("pipelined"))
 	if _, err := peer.Write(append(request, wire...)); err != nil {

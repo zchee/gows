@@ -358,7 +358,7 @@ func TestIntegrationEchoFlatekpBothEnds(t *testing.T) {
 	serverHS := make(chan gows.Handshake, 1)
 	go func() {
 		u := &gows.Upgrader{EnableCompression: true, NegotiateWindowBits: true}
-		hs, err := u.Upgrade(srvConn)
+		hs, err := u.Handshake(srvConn)
 		serverErr <- err
 		serverHS <- hs
 	}()
@@ -406,7 +406,7 @@ func TestIntegrationBareClientMaxWindowBitsSub15(t *testing.T) {
 	}, 1)
 	go func() {
 		u := &gows.Upgrader{EnableCompression: true, NegotiateWindowBits: true, ClientWindowBits: 9, AllowContextTakeover: true}
-		hs, err := u.Upgrade(srvConn)
+		hs, err := u.Handshake(srvConn)
 		serverResult <- struct {
 			hs  gows.Handshake
 			err error
@@ -450,7 +450,7 @@ func TestIntegrationEchoMixedNegotiation(t *testing.T) {
 	serverHS := make(chan gows.Handshake, 1)
 	go func() {
 		u := &gows.Upgrader{EnableCompression: true, NegotiateWindowBits: true}
-		hs, err := u.Upgrade(srvConn)
+		hs, err := u.Handshake(srvConn)
 		serverErr <- err
 		serverHS <- hs
 	}()

@@ -45,7 +45,7 @@ func TestUpgradeHTTPResponseHeaders(t *testing.T) {
 				w.Header()["Set-Cookie"] = slices.Clone(cookies)
 				w.Header().Set("X-Application", "ready")
 				u := gows.Upgrader{ForwardResponseHeaders: tt.forward}
-				conn, hs, err := u.UpgradeHTTP(w, r)
+				conn, hs, err := u.UpgradeHTTPNetConn(w, r)
 				if err != nil {
 					result <- err
 					return
@@ -137,7 +137,7 @@ func TestUpgradeHTTPResponseHeaderValidation(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, "http://example.test/", nil)
 			r.Header = http.Header{"Upgrade": {"websocket"}, "Connection": {"Upgrade"}, "Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {"dGhlIHNhbXBsZSBub25jZQ=="}}
 			u := gows.Upgrader{ForwardResponseHeaders: true}
-			conn, _, err := u.UpgradeHTTP(w, r)
+			conn, _, err := u.UpgradeHTTPNetConn(w, r)
 			if conn != nil || !errors.Is(err, tt.want) {
 				t.Fatalf("upgrade = %v, %v; want nil, %v", conn, err, tt.want)
 			}
@@ -247,7 +247,7 @@ func TestUpgradeHTTPResponseHeaderRejectionOverTCP(t *testing.T) {
 				maps.Copy(w.Header(), tt.headers)
 				w.Header().Set("X-Application", "ready")
 				u := gows.Upgrader{ForwardResponseHeaders: true}
-				conn, _, err := u.UpgradeHTTP(w, r)
+				conn, _, err := u.UpgradeHTTPNetConn(w, r)
 				if conn != nil {
 					_ = conn.Close()
 					result <- errors.New("rejected headers returned a live connection")
@@ -288,7 +288,7 @@ func TestUpgradeHTTPResponseHeaderSizeBoundary(t *testing.T) {
 	response, _, _ := upgradeOverTCP(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Set-Cookie", cookie)
 		u := gows.Upgrader{ForwardResponseHeaders: true}
-		conn, _, err := u.UpgradeHTTP(w, r)
+		conn, _, err := u.UpgradeHTTPNetConn(w, r)
 		if conn != nil {
 			_ = conn.Close()
 		}
@@ -344,7 +344,7 @@ func TestUpgradeHTTPResponseHeaderWriteFailure(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Add("Set-Cookie", "test=value")
 				u := gows.Upgrader{ForwardResponseHeaders: true}
-				conn, _, err := u.UpgradeHTTP(headerFailureWriter{ResponseWriter: w, short: tt.short}, r)
+				conn, _, err := u.UpgradeHTTPNetConn(headerFailureWriter{ResponseWriter: w, short: tt.short}, r)
 				if conn != nil {
 					_ = conn.Close()
 					result <- errors.New("failed write returned live connection")

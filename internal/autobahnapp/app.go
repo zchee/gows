@@ -133,7 +133,7 @@ func (a *application) runServer(addr string) int {
 }
 
 func (a *application) serveConn(conn net.Conn) {
-	hs, err := a.config.Upgrader.Upgrade(conn)
+	hs, err := a.config.Upgrader.Handshake(conn)
 	if err != nil {
 		a.logger.Printf("upgrade %s: %v", conn.RemoteAddr(), err)
 		conn.Close()

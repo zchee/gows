@@ -78,7 +78,7 @@ func TestUpgradeServerWindowAcceptance(t *testing.T) {
 			}
 			sc := &scriptConn{in: []byte(base + "Sec-WebSocket-Extensions: " + tt.offer + "\r\n\r\n")}
 			u := Upgrader{EnableCompression: true, NegotiateWindowBits: tt.activeBits < deflateWindowBits, AllowContextTakeover: tt.allowContextTakeover}
-			hs, err := u.Upgrade(sc)
+			hs, err := u.Handshake(sc)
 			if err != nil {
 				t.Fatalf("Upgrade offer %q: %v", tt.offer, err)
 			}
@@ -120,7 +120,7 @@ func TestDialUpgradeExplicitServerWindowRoundTrip(t *testing.T) {
 	done := make(chan error, 1)
 	wg.Go(func() {
 		u := Upgrader{EnableCompression: true}
-		hs, err := u.Upgrade(server)
+		hs, err := u.Handshake(server)
 		if err != nil {
 			done <- fmt.Errorf("Upgrade: %w", err)
 			return

@@ -122,7 +122,7 @@ func FuzzUpgradeProtocolState(f *testing.F) {
 			return
 		}
 		conn := &fuzzNetConn{in: input, chunk: boundedFuzzChunk(chunk)}
-		hs, err := (&Upgrader{MaxHeaderBytes: fuzzHeaderLimit, RawPath: true}).Upgrade(conn)
+		hs, err := (&Upgrader{MaxHeaderBytes: fuzzHeaderLimit, RawPath: true}).Handshake(conn)
 
 		switch {
 		case bytes.Equal(input, valid), bytes.Equal(input, duplicate), bytes.Equal(input, pipelined), bytes.Equal(input, exact):

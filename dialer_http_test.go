@@ -78,7 +78,7 @@ func startHTTPUpgradeServer(t *testing.T, useTLS bool, u *gows.Upgrader, serve f
 	s := &upgradeServer{requests: make(chan http.Header, 4)}
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.requests <- r.Header.Clone()
-		conn, hs, err := u.UpgradeHTTP(w, r)
+		conn, hs, err := u.UpgradeHTTPNetConn(w, r)
 		if err != nil {
 			t.Errorf("UpgradeHTTP: %v", err)
 			return

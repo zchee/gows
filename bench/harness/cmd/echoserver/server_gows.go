@@ -71,7 +71,7 @@ func runGoWS(ctx context.Context, addr string, cfg serverConfig) error {
 func serveGoWSConn(conn net.Conn, cfg serverConfig) {
 	defer func() { _ = conn.Close() }()
 
-	hs, err := gows.Upgrade(conn)
+	hs, err := (&gows.Upgrader{}).Handshake(conn)
 	if err != nil {
 		return
 	}

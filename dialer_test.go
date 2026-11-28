@@ -83,7 +83,7 @@ func TestDialSuccessPipe(t *testing.T) {
 			serverErr := make(chan error, 1)
 			go func() {
 				u := &gows.Upgrader{Subprotocols: tt.upgraderSub}
-				hs, err := u.Upgrade(serverConn)
+				hs, err := u.Handshake(serverConn)
 				serverErr <- err
 				serverDone <- hs
 			}()
@@ -136,7 +136,7 @@ func TestDialSuccessTCP(t *testing.T) {
 			return
 		}
 		u := &gows.Upgrader{}
-		_, err = u.Upgrade(conn)
+		_, err = u.Handshake(conn)
 		serverErr <- err
 	}()
 
@@ -410,7 +410,7 @@ func TestDialWSS(t *testing.T) {
 			return
 		}
 		u := &gows.Upgrader{}
-		_, err = u.Upgrade(conn)
+		_, err = u.Handshake(conn)
 		serverErr <- err
 	}()
 

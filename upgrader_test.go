@@ -56,7 +56,7 @@ func startUpgradeServer(t *testing.T, u *gows.Upgrader) (addr string, results <-
 				return
 			}
 			go func() {
-				hs, err := u.Upgrade(conn)
+				hs, err := u.Handshake(conn)
 				ch <- upgradeResult{hs: hs, err: err, conn: conn}
 			}()
 		}
@@ -562,7 +562,7 @@ func BenchmarkUpgrade(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				c.reset()
-				hs, err := u.Upgrade(c)
+				hs, err := u.Handshake(c)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -595,7 +595,7 @@ func establishTrustedHintConn(t *testing.T, httpUpgrade bool) (net.Conn, net.Con
 	var peer net.Conn
 	if httpUpgrade {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			conn, hs, err := u.UpgradeHTTP(w, r)
+			conn, hs, err := u.UpgradeHTTPNetConn(w, r)
 			result <- externalUpgradeResult{conn, hs, err}
 		}))
 		t.Cleanup(srv.Close)
@@ -608,7 +608,7 @@ func establishTrustedHintConn(t *testing.T, httpUpgrade bool) (net.Conn, net.Con
 		server, client := net.Pipe()
 		peer = client
 		go func() {
-			hs, err := u.Upgrade(server)
+			hs, err := u.Handshake(server)
 			result <- externalUpgradeResult{server, hs, err}
 		}()
 	}
@@ -742,7 +742,7 @@ func TestPackageLevelDialAndUpgrade(t *testing.T) {
 						return
 					}
 					defer conn.Close()
-					hs, err := gows.Upgrade(conn)
+					hs, err := (&gows.Upgrader{}).Handshake(conn)
 					if err == nil {
 						err = echoOnce(conn)
 					}
@@ -754,7 +754,7 @@ func TestPackageLevelDialAndUpgrade(t *testing.T) {
 		"success: UpgradeHTTP in a net/http handler": {
 			start: func(t *testing.T, results chan<- serverResult) string {
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					conn, hs, err := gows.UpgradeHTTP(w, r)
+					conn, hs, err := (&gows.Upgrader{}).UpgradeHTTPNetConn(w, r)
 					if err == nil {
 						defer conn.Close()
 						err = echoOnce(conn)
@@ -811,7 +811,7 @@ func TestPackageLevelDialAndUpgrade(t *testing.T) {
 func startUpgradeHTTPServer(t *testing.T, u *gows.Upgrader, onResult func(net.Conn, gows.Handshake, error)) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, hs, err := u.UpgradeHTTP(w, r)
+		conn, hs, err := u.UpgradeHTTPNetConn(w, r)
 		onResult(conn, hs, err)
 	}))
 }
@@ -943,7 +943,7 @@ func TestUpgradeDeflateResponseAndStateParity(t *testing.T) {
 			directServer, directPeer := net.Pipe()
 			directResult := make(chan externalUpgradeResult, 1)
 			go func() {
-				hs, err := tt.u.Upgrade(directServer)
+				hs, err := tt.u.Handshake(directServer)
 				directResult <- externalUpgradeResult{conn: directServer, hs: hs, err: err}
 			}()
 			if _, err := directPeer.Write(request); err != nil {

@@ -19,7 +19,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -311,12 +310,6 @@ func TestErrorsCarryNoPeerText(t *testing.T) {
 	serverGroups := map[string]struct {
 		run func(t *testing.T, u *gows.Upgrader, rawReq string) (gows.Handshake, error)
 	}{
-		"legacy Upgrade": {
-			run: runLegacyUpgradePeerText,
-		},
-		"legacy UpgradeHTTP": {
-			run: runLegacyUpgradeHTTPPeerText,
-		},
 		"Upgrader.Handshake": {
 			run: runUpgraderHandshakePeerText,
 		},
@@ -475,74 +468,6 @@ func TestErrorsCarryNoPeerText(t *testing.T) {
 	for name, tt := range connTests {
 		t.Run(name, tt.run)
 	}
-}
-
-func runLegacyUpgradePeerText(t *testing.T, u *gows.Upgrader, rawReq string) (gows.Handshake, error) {
-	t.Helper()
-	serverConn, clientConn := net.Pipe()
-	t.Cleanup(func() {
-		_ = clientConn.Close()
-		_ = serverConn.Close()
-	})
-	clientDone := make(chan struct{})
-	go func() {
-		defer close(clientDone)
-		_, _ = clientConn.Write([]byte(rawReq))
-		_, _ = io.Copy(io.Discard, clientConn)
-	}()
-	hs, err := u.Upgrade(serverConn)
-	_ = serverConn.Close()
-	_ = clientConn.Close()
-	<-clientDone
-	return hs, err
-}
-
-func runLegacyUpgradeHTTPPeerText(t *testing.T, u *gows.Upgrader, rawReq string) (gows.Handshake, error) {
-	t.Helper()
-	type outcome struct {
-		hs      gows.Handshake
-		err     error
-		hasConn bool
-	}
-	resCh := make(chan outcome, 1)
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, hs, err := u.UpgradeHTTP(w, r)
-		hasConn := conn != nil
-		if conn != nil {
-			_ = conn.Close()
-		}
-		resCh <- outcome{hs: hs, err: err, hasConn: hasConn}
-	}))
-	srv.Config.SetKeepAlivesEnabled(false)
-	srv.Start()
-	t.Cleanup(srv.Close)
-
-	clientConn, err := net.Dial("tcp", srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatalf("dial httptest server: %v", err)
-	}
-	t.Cleanup(func() { _ = clientConn.Close() })
-
-	clientDone := make(chan struct{})
-	go func() {
-		defer close(clientDone)
-		_, _ = clientConn.Write([]byte(rawReq))
-		_, _ = io.Copy(io.Discard, clientConn)
-	}()
-
-	var res outcome
-	select {
-	case res = <-resCh:
-	case <-time.After(5 * time.Second):
-		t.Fatal("UpgradeHTTP handler did not finish within 5s")
-	}
-	_ = clientConn.Close()
-	<-clientDone
-
-	if (res.err == nil) != res.hasConn {
-		t.Fatalf("UpgradeHTTP err = %v, hasConn = %v; want conn iff err == nil", res.err, res.hasConn)
-	}
-	return res.hs, res.err
 }
 
 func runServerPeerTextGroup(t *testing.T, run func(t *testing.T, u *gows.Upgrader, rawReq string) (gows.Handshake, error)) {
