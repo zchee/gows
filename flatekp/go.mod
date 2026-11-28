@@ -13,5 +13,7 @@ require (
 //
 //	go mod edit -replace github.com/zchee/gows=../ && go test -mod=mod ./...
 //
-// and drop the edit before committing. CI does exactly that so a change to
-// the root module is tested here before it is tagged.
+// and drop the edit before committing. CI instead writes a workspace file
+// outside the tree (pointed to by GOWORK) that uses both the root module
+// and flatekp, so a change to the root module is tested here before it
+// is tagged without editing a tracked file.
