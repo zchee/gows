@@ -233,8 +233,9 @@ var (
 	// [WithCloseTimeout] budget while writing the Close frame or
 	// waiting for the peer's reply. If Close's own send caused this timeout,
 	// the returned error also wraps the send error. When the context's
-	// deadline expires instead, Close returns the context error and
-	// cause, not this sentinel. In either case the connection is closed.
+	// deadline expires instead, Close returns the context's error as
+	// [Conn.Close] describes, not this sentinel. In either case the
+	// connection is closed.
 	ErrCloseTimeout = errors.New("gows: closing handshake timed out")
 	// ErrProxyUnsupportedScheme indicates [Dialer.Proxy] returned a
 	// proxy URL whose scheme is not "http". [Dialer.Dial] returns it
