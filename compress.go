@@ -149,7 +149,8 @@ func init() {
 // new pool); a compress/decompress call already in flight when
 // SetDeflateBackend runs always completes correctly, since it already
 // holds a reference to whichever pooled value it borrowed before the
-// swap.
+// swap. See [DeflateBackend] for how gows reports the backend writer's Write
+// and Flush errors.
 //
 // Existing [PreparedMessage] values are not rebuilt: their compressed
 // frames (if any) stay frozen against the backend that was active at

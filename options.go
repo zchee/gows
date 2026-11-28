@@ -77,6 +77,11 @@ type DeflateReader interface {
 // github.com/klauspost/compress/flate (kept out of gows's own go.mod
 // by living in its own submodule).
 //
+// When gows reports a backend writer's Write or Flush error, it wraps the
+// error so callers can inspect it with [errors.Is] or [errors.As]. The writer
+// is caller-supplied code; gows does not filter the text of a Write or Flush
+// error it reports.
+//
 // A connection's own negotiated window bits ([Upgrader.NegotiateWindowBits],
 // [Dialer.WindowBits]) and the window bits [SetDeflateBackend] actually
 // runs with are independent knobs a caller must keep consistent: see

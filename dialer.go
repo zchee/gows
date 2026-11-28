@@ -95,6 +95,8 @@ func Dial(ctx context.Context, rawURL string, opts ...ConnOption) (*Conn, Handsh
 // reading the transport, so the returned [Handshake.Buffered] is nil.
 // Negotiated compression settings and buffered bytes take precedence over
 // opts. As with [Dialer.DialNetConn], ctx bounds only the opening handshake.
+// If the handshake fails, Dial returns a nil Conn and the error from
+// [Dialer.DialNetConn], which documents what happens to the connection.
 func (d *Dialer) Dial(ctx context.Context, rawURL string, opts ...ConnOption) (*Conn, Handshake, error) {
 	nc, hs, err := d.DialNetConn(ctx, rawURL)
 	if err != nil {
