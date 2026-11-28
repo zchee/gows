@@ -236,10 +236,12 @@ func WithReadLimit(n int64) ConnOption {
 
 // WithBuffered supplies bytes already read from the connection past the end of
 // the opening handshake (see [Handshake.Buffered]) — most commonly the peer's
-// first frame, pipelined into the handshake write. The Conn consumes these
-// bytes before reading from the underlying net.Conn, so none are lost. The
-// slice is copied into the read buffer; the caller may reuse it afterwards.
-// For a gows handshake, use [WithHandshake] instead.
+// first frame, pipelined into the handshake write. [NewClientConn] and
+// [NewServerConn] copy these bytes into the read buffer for consumption before
+// reading from the underlying net.Conn; the caller may reuse the slice afterwards.
+// When passing a gows handshake to either constructor, use [WithHandshake] instead.
+// Dial and upgrade entry points that return a [Conn] apply their own handshake
+// after caller options, overriding the supplied bytes.
 func WithBuffered(b []byte) ConnOption {
 	return func(c *connConfig) {
 		c.buffered = b
@@ -283,8 +285,11 @@ func WithCompression(enabled bool) ConnOption {
 }
 
 // WithCompressionParams enables permessage-deflate with the context takeover
-// and window limits in params. For a gows handshake, use [WithHandshake]
-// instead: it also handles the case where compression was not negotiated.
+// and window limits in params. When passing a gows handshake to [NewClientConn]
+// or [NewServerConn], use [WithHandshake] instead: it also handles the case
+// where compression was not negotiated. Dial and upgrade entry points that
+// return a [Conn] apply their own handshake after caller options, overriding
+// these compression settings.
 //
 // # Memory cost
 //

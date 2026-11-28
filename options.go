@@ -676,9 +676,11 @@ type Handshake struct {
 	rawPath, rawQuery []byte
 }
 
-// WithHandshake configures a [Conn] from a completed handshake. The Conn
-// reads hs.Buffered before reading the transport. It uses hs.CompressionParams
-// if hs.Compressed is true and disables compression otherwise.
+// WithHandshake configures [NewClientConn] or [NewServerConn] from a completed
+// handshake. The Conn reads hs.Buffered before reading the transport. It uses
+// hs.CompressionParams if hs.Compressed is true and disables compression otherwise.
+// Dial and upgrade entry points that return a [Conn] apply their own handshake
+// after caller options, overriding hs.
 func WithHandshake(hs Handshake) ConnOption {
 	buffered, compressed, params := hs.Buffered, hs.Compressed, hs.CompressionParams
 	if !compressed {
