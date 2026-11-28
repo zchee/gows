@@ -316,6 +316,8 @@ func TestErrorsCarryNoPeerText(t *testing.T) {
 		"UpgradeHTTPNetConn": {
 			run: runUpgradeHTTPNetConnPeerText,
 		},
+		"Upgrade":     {run: runUpgradePeerText(false)},
+		"UpgradeHTTP": {run: runUpgradePeerText(true)},
 	}
 	for groupName, group := range serverGroups {
 		t.Run(groupName, func(t *testing.T) {

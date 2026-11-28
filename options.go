@@ -660,8 +660,9 @@ type Handshake struct {
 	// past the end of the handshake request/response, i.e. data the
 	// peer pipelined immediately after the handshake bytes in the same
 	// write (most commonly, the first WebSocket frame). It is nil when
-	// there were no such bytes. [Dial] and [Dialer.Dial] always return nil
-	// here: their Conn consumes these bytes. [Dialer.DialNetConn] also
+	// there were no such bytes. [Dial], [Upgrade], [UpgradeHTTP] and their
+	// corresponding methods always return nil here: their Conn consumes
+	// these bytes. [Dialer.DialNetConn] also
 	// returns nil here on the [Dialer.HTTPClient] path, where the response
 	// body retains them. Pass [WithHandshake] when constructing a Conn
 	// from a raw transport to consume Buffered before reading the transport.

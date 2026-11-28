@@ -186,19 +186,31 @@ func (u *Upgrader) validateClientWindowBits() error {
 // doubleCRLF marks the end of an HTTP request or response header block.
 var doubleCRLF = []byte("\r\n\r\n")
 
-// Upgrade performs the server side of a WebSocket opening handshake on c
-// using the zero-value [Upgrader] (no subprotocols, no Origin check, the
-// default header size limit). It is a convenience equivalent to
-// (&Upgrader{}).Upgrade(c).
-func Upgrade(c net.Conn) (Handshake, error) {
+// Upgrade is [Upgrader.Upgrade] with a zero-value Upgrader.
+func Upgrade(nc net.Conn, opts ...ConnOption) (*Conn, Handshake, error) {
 	var u Upgrader
-	return u.Upgrade(c)
+	return u.Upgrade(nc, opts...)
 }
 
-// Upgrade performs the server side of a WebSocket opening handshake on c.
-// It is equivalent to [Upgrader.Handshake].
-func (u *Upgrader) Upgrade(c net.Conn) (Handshake, error) {
-	return u.Handshake(c)
+// Upgrade performs [Upgrader.Handshake] on nc and returns a server [Conn].
+// Negotiated compression settings and bytes read past the handshake take
+// precedence over opts. The Conn consumes those bytes, so [Handshake.Buffered]
+// is nil. With [Upgrader.RawPath], call [Handshake.Release] when finished
+// with the path and query; this does not affect reads from the Conn.
+//
+// On failure, Upgrade returns a nil Conn and leaves nc open. Invalid window
+// bits fail before any I/O. Read errors leave the request unanswered except
+// for a best-effort 431 for oversized headers. Rejected requests get a
+// best-effort error response. If writing the 101 fails, Upgrade returns the
+// write error.
+func (u *Upgrader) Upgrade(nc net.Conn, opts ...ConnOption) (*Conn, Handshake, error) {
+	hs, err := u.Handshake(nc)
+	if err != nil {
+		return nil, hs, err
+	}
+	c := newConnFromHandshake(nc, false, &hs, opts)
+	hs.Buffered = nil
+	return c, hs, nil
 }
 
 // Handshake performs the server side of a WebSocket opening handshake

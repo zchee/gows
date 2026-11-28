@@ -25,20 +25,29 @@ import (
 	"github.com/zchee/gows/internal/httpx"
 )
 
-// UpgradeHTTP performs the server side of a WebSocket opening handshake
-// on top of an in-flight net/http request, using the zero-value
-// [Upgrader] (no subprotocols, no Origin check). It is a convenience
-// equivalent to (&Upgrader{}).UpgradeHTTP(w, r).
-func UpgradeHTTP(w http.ResponseWriter, r *http.Request) (net.Conn, Handshake, error) {
+// UpgradeHTTP is [Upgrader.UpgradeHTTP] with a zero-value Upgrader.
+func UpgradeHTTP(w http.ResponseWriter, r *http.Request, opts ...ConnOption) (*Conn, Handshake, error) {
 	var u Upgrader
-	return u.UpgradeHTTP(w, r)
+	return u.UpgradeHTTP(w, r, opts...)
 }
 
-// UpgradeHTTP performs the server side of a WebSocket opening handshake
-// from within a net/http handler. It is equivalent to
-// [Upgrader.UpgradeHTTPNetConn].
-func (u *Upgrader) UpgradeHTTP(w http.ResponseWriter, r *http.Request) (net.Conn, Handshake, error) {
-	return u.UpgradeHTTPNetConn(w, r)
+// UpgradeHTTP upgrades a request from a net/http handler and returns a server
+// [Conn] that owns the hijacked connection. Negotiated compression settings
+// and bytes net/http buffered past the request take precedence over opts.
+// The Conn consumes those bytes, so [Handshake.Buffered] is nil.
+//
+// On failure, UpgradeHTTP returns a nil Conn. [ErrInvalidWindowBits] leaves
+// w untouched. A rejected request is answered with [http.Error]; a failed
+// hijack is answered with status 500. If writing the 101 fails after hijacking,
+// UpgradeHTTP closes the hijacked connection and returns the write error.
+func (u *Upgrader) UpgradeHTTP(w http.ResponseWriter, r *http.Request, opts ...ConnOption) (*Conn, Handshake, error) {
+	nc, hs, err := u.UpgradeHTTPNetConn(w, r)
+	if err != nil {
+		return nil, hs, err
+	}
+	c := newConnFromHandshake(nc, false, &hs, opts)
+	hs.Buffered = nil
+	return c, hs, nil
 }
 
 // UpgradeHTTPNetConn performs the server side of a WebSocket opening
