@@ -561,18 +561,21 @@ connection, call `hs.Release()` when finished with `hs.RawPath()` and `hs.RawQue
   goroutine or after that goroutine has returned. The write and wait share the
   context deadline, or `WithCloseTimeout` if there is no deadline. Do not change
   transport deadlines during the handshake.
-- **Graceful, with another goroutine reading:** call `c.WriteClose(code, reason)`.
+- **Graceful, message mode with another goroutine reading:** call `c.WriteClose(code, reason)`.
   It only writes the frame; keep the reader running until it observes the
   peer's `*gows.CloseError`. The received reason is in `Reason`, not the error text.
+- **Graceful, frame mode:** send the Close with `WriteFrame`. Once `ReadFrame`
+  has returned the peer's Close frame and your Close has been sent, call `CloseNow`.
 - **Abrupt, either mode:** `c.CloseNow()` closes the transport without sending
   a Close frame and interrupts blocked I/O. Any goroutine can call it. It does
   not invalidate an already returned frame payload. The reader releases buffers
   when it observes the closed transport. In message mode, `Close` can also
   release them after the reader has stopped.
 
-If a transport write fails while the connection is open, later data writes
-return that same error; do not retry on this connection. Use `errors.Is` to
-match both the cause and `net.ErrClosed`. An empty message-mode `Flush` still
+Do not retry a failed transport write on the same connection. If gows retained
+the error, later message-mode `WriteMessage` calls return it. Use `errors.Is`
+to match a retained error against both its cause and `net.ErrClosed`.
+An empty message-mode `Flush` still
 returns nil. A graceful `Close` on an already closed message-mode connection
 returns nil; it does not report an earlier write failure.
 
@@ -582,7 +585,7 @@ returns nil; it does not report an earlier write failure.
 
 | coder/websocket | gows |
 |---|---|
-| `websocket.Dial(ctx, url, opts)` | `gows.Dial(ctx, url)` or `d.Dial(ctx, url)` with a configured `gows.Dialer`. The second result is a `gows.Handshake`, not an `*http.Response`. On refusal, inspect `*gows.UnexpectedStatusError`. |
+| `websocket.Dial(ctx, url, opts)` | `gows.Dial(ctx, url)` or `d.Dial(ctx, url)` with a configured `gows.Dialer`. The second result is a `gows.Handshake`, not an `*http.Response`. Check the error for `*gows.UnexpectedStatusError` to get the HTTP status when available. |
 | `websocket.Accept(w, r, opts)` | `up.UpgradeHTTP(w, r)` returns a `*gows.Conn`, `gows.Handshake`, and error. Set `up.OriginCheck` explicitly to retain an origin restriction; unlike coder's default, gows accepts every origin by default. |
 | `c.Close(code, reason)` | `c.Close(ctx, gows.CloseCode(code), reason)` only on the reading goroutine or after it returns. If another goroutine is reading, use `WriteClose` and let that reader consume the reply. |
 | `c.CloseNow()` | `c.CloseNow()` closes without a WebSocket handshake, including from a goroutine other than the reader. |
@@ -591,7 +594,7 @@ returns nil; it does not report an earlier write failure.
 
 | gorilla/websocket | gows |
 |---|---|
-| `d.Dial(url, header)` or `d.DialContext(ctx, url, header)` | Set `gows.Dialer.HTTPHeader`, then call `d.Dial(ctx, url)`. Use `gows.Dial(ctx, url)` for defaults. Inspect the returned `gows.Handshake` on success or `*gows.UnexpectedStatusError` on refusal. |
+| `d.Dial(url, header)` or `d.DialContext(ctx, url, header)` | Set `gows.Dialer.HTTPHeader`, then call `d.Dial(ctx, url)`. Use `gows.Dial(ctx, url)` for defaults. Inspect the returned `gows.Handshake` on success. On failure, check the error for `*gows.UnexpectedStatusError` to get the HTTP status when available. |
 | `up.Upgrade(w, r, header)` | Use `up.UpgradeHTTP(w, r)`, not `up.Upgrade(nc)`. Set `OriginCheck` to preserve gorilla's default origin restriction. For extra response headers, add them to `w.Header()` before the call and enable `ForwardResponseHeaders`. |
 | `c.Close()` (gorilla has no `CloseNow` method) | `c.CloseNow()` closes the transport without a Close frame. It can run alongside the reader. |
 | `c.WriteControl(websocket.CloseMessage, data, deadline)` | `c.WriteClose(code, reason)` sends a Close frame without waiting. To bound the write, use `c.SetWriteDeadline(deadline)`; this affects all writers. For the full handshake, use `c.Close(ctx, code, reason)` on the reading goroutine or after it has returned. |

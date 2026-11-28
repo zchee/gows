@@ -24,9 +24,10 @@
 // the returned [Handshake.Buffered] is nil. Use [Dialer] or [Upgrader]
 // to configure the handshake, for example to negotiate a subprotocol.
 // [Dialer.HTTPClient] sends the handshake through a caller's [net/http.Client].
-// The dial context bounds the handshake only. On an HTTP refusal, inspect
-// [UnexpectedStatusError] for the status, headers, and, with a positive
-// [Dialer.MaxErrorBodyBytes], the start of the response body.
+// The dial context bounds the handshake only. If the error includes an
+// [*UnexpectedStatusError], inspect its status code. A parsed final response
+// can also supply headers and, with a positive [Dialer.MaxErrorBodyBytes],
+// the start of the body.
 //
 // For a handshake without constructing a Conn, use [Dialer.DialNetConn],
 // [Upgrader.Handshake], or [Upgrader.UpgradeHTTPNetConn]. To start framing
@@ -37,17 +38,21 @@
 // Use [Conn.ReadMessage] and [Conn.WriteMessage] for whole messages or
 // [Conn.NextReader] and [Conn.NextWriter] for streams. One goroutine owns
 // the read side; any number may write. [Conn.Serve] calls a handler for each
-// message and flushes replies queued with [Conn.WriteMessageBuffered]. Use
+// data message. Between drain rounds it flushes replies still queued with
+// [Conn.WriteMessageBuffered]. If the handler returns an error, Serve discards
+// the pending batch. Use
 // [Conn.WritePreparedMessage] to broadcast the same [PreparedMessage] on
-// multiple server connections. A transport write failure not interrupted by
-// a local close ends the connection; later data writes return the same error,
-// which matches both the cause and [net.ErrClosed]. To work with individual
+// multiple server connections. If a transport write fails and gows retains the
+// error, it starts closing the transport. The retained error matches both its
+// cause and [net.ErrClosed], and in message mode later [Conn.WriteMessage]
+// calls return it. To work with individual
 // frames instead, use [Conn.ReadFrame] and [Conn.WriteFrame]; frame and
 // message methods cannot be mixed on the same Conn.
 //
 // In message mode, call [Conn.Close] on the reading goroutine or after it
 // has returned. Its context deadline (or [WithCloseTimeout] if none is set)
-// bounds the Close-frame write and the wait for the peer's reply. While
+// covers transport reads and writes in the closing handshake, not compressor
+// work or the transport's own Close. While
 // another goroutine reads, use [Conn.WriteClose] to send the frame and let
 // the reader consume the reply. In either message or frame mode, any goroutine
 // may call [Conn.CloseNow] to close the transport without the handshake.
