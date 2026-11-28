@@ -312,10 +312,10 @@ tracked receipt and evaluator described in [`bench/README.md`](bench/README.md).
 
 ## Quick start
 
-### Server (zero-copy `net.Conn`)
+### Server (`net.Conn`)
 
-For callers that own a raw listener and want the zero-allocation handshake
-path:
+For callers that own a raw listener, `Upgrade` returns a WebSocket connection
+with the negotiated compression settings and any bytes read past the handshake:
 
 ```go
 package main
@@ -344,15 +344,11 @@ func main() {
 
 func serve(conn net.Conn) {
 	up := gows.Upgrader{EnableCompression: true}
-	hs, err := up.Handshake(conn)
+	c, _, err := up.Upgrade(conn, gows.WithReadLimit(1<<20))
 	if err != nil {
 		conn.Close()
 		return
 	}
-	c := gows.NewServerConn(conn,
-		gows.WithBuffered(hs.Buffered),
-		gows.WithCompression(hs.Compressed),
-	)
 	defer c.Close(context.Background(), gows.CloseNormalClosure, "")
 
 	for {
@@ -374,15 +370,11 @@ benchmark numbers above were measured with:
 ```go
 func serve(conn net.Conn) {
 	up := gows.Upgrader{EnableCompression: true}
-	hs, err := up.Handshake(conn)
+	c, _, err := up.Upgrade(conn, gows.WithReadLimit(1<<20))
 	if err != nil {
 		conn.Close()
 		return
 	}
-	c := gows.NewServerConn(conn,
-		gows.WithBuffered(hs.Buffered),
-		gows.WithCompression(hs.Compressed),
-	)
 	defer c.Close(context.Background(), gows.CloseNormalClosure, "")
 
 	// Serve drains every complete message per wakeup and flushes the
@@ -413,14 +405,10 @@ func main() {
 }
 
 func handleWS(w http.ResponseWriter, r *http.Request) {
-	conn, hs, err := (&gows.Upgrader{}).UpgradeHTTPNetConn(w, r)
+	c, _, err := gows.UpgradeHTTP(w, r)
 	if err != nil {
 		return
 	}
-	c := gows.NewServerConn(conn,
-		gows.WithBuffered(hs.Buffered),
-		gows.WithCompression(hs.Compressed),
-	)
 	defer c.Close(r.Context(), gows.CloseNormalClosure, "")
 
 	for {

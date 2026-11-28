@@ -71,19 +71,10 @@ func runGoWS(ctx context.Context, addr string, cfg serverConfig) error {
 func serveGoWSConn(conn net.Conn, cfg serverConfig) {
 	defer func() { _ = conn.Close() }()
 
-	hs, err := (&gows.Upgrader{}).Handshake(conn)
+	c, _, err := gows.Upgrade(conn, gows.WithReadBufferSize(cfg.readBufSize), gows.WithSkipUTF8Validation(cfg.skipUTF8))
 	if err != nil {
 		return
 	}
-
-	opts := []gows.ConnOption{
-		gows.WithReadBufferSize(cfg.readBufSize),
-		gows.WithBuffered(hs.Buffered),
-	}
-	if cfg.skipUTF8 {
-		opts = append(opts, gows.WithSkipUTF8Validation(true))
-	}
-	c := gows.NewServerConn(conn, opts...)
 
 	if cfg.useServe {
 		// Drain-and-coalesce loop: Serve consumes every complete message

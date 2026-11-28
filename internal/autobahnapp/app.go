@@ -133,13 +133,12 @@ func (a *application) runServer(addr string) int {
 }
 
 func (a *application) serveConn(conn net.Conn) {
-	hs, err := a.config.Upgrader.Handshake(conn)
+	c, _, err := a.config.Upgrader.Upgrade(conn, gows.WithReadLimit(readLimit))
 	if err != nil {
 		a.logger.Printf("upgrade %s: %v", conn.RemoteAddr(), err)
 		conn.Close()
 		return
 	}
-	c := gows.NewServerConn(conn, connOptions(hs)...)
 	defer c.Close(context.Background(), gows.CloseNormalClosure, "")
 	a.echoLoop(c)
 }
@@ -228,14 +227,6 @@ func (a *application) dialCase(url string) (*gows.Conn, error) {
 	}
 	_ = c.SetReadDeadline(time.Now().Add(caseTimeout))
 	return c, nil
-}
-
-func connOptions(hs gows.Handshake) []gows.ConnOption {
-	opts := []gows.ConnOption{gows.WithBuffered(hs.Buffered), gows.WithReadLimit(readLimit)}
-	if hs.Compressed {
-		opts = append(opts, gows.WithCompressionParams(hs.CompressionParams))
-	}
-	return opts
 }
 
 func (a *application) getCaseCount(base string) (int, error) {
