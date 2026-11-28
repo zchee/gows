@@ -195,28 +195,37 @@ func Upgrade(c net.Conn) (Handshake, error) {
 	return u.Upgrade(c)
 }
 
-// Upgrade performs the server side of a WebSocket opening handshake
-// (RFC 6455 §4.2) directly on c, without net/http: it reads the request
+// Upgrade performs the server side of a WebSocket opening handshake on c.
+// It is equivalent to [Upgrader.Handshake].
+func (u *Upgrader) Upgrade(c net.Conn) (Handshake, error) {
+	return u.Handshake(c)
+}
+
+// Handshake performs the server side of a WebSocket opening handshake
+// (RFC 6455 §4.2) directly on nc, without net/http: it reads the request
 // line and headers into a pooled buffer (growing it as needed, across
 // as many reads as it takes, up to [Upgrader.MaxHeaderBytes]), validates
 // it, and writes the "101 Switching Protocols" response (or a minimal
 // HTTP error response on rejection) in a single Write.
 //
-// Upgrade requires the request to use GET and HTTP/1.1, to carry a Host
+// Handshake requires the request to use GET and HTTP/1.1, to carry a Host
 // header, an Upgrade header containing "websocket", a Connection header
 // containing the "Upgrade" token, a Sec-WebSocket-Version header equal
-// to "13", and a 24-byte Sec-WebSocket-Key header. On any failure it
-// writes a best-effort HTTP error response (426, with a
-// Sec-WebSocket-Version header, for a version mismatch; 403 for an
-// [Upgrader.OriginCheck] rejection; 431 for a header block exceeding
-// [Upgrader.MaxHeaderBytes]; 400 for everything else) and returns a
-// typed error: one of this package's Err* sentinels for a WebSocket-level
-// requirement, or a wrapped internal/httpx sentinel for a malformed
-// request line or header.
+// to "13", and a 24-byte Sec-WebSocket-Key header. On failure it never
+// closes nc: [ErrInvalidWindowBits] returns before any I/O; a read error
+// returns without writing a response, except a best-effort 431 when the
+// header block exceeds [Upgrader.MaxHeaderBytes]; a rejected request gets
+// a best-effort HTTP error response (426 with Sec-WebSocket-Version for
+// a version mismatch, 403 for an [Upgrader.OriginCheck] rejection, 400
+// otherwise) and returns one of this package's Err* sentinels or a
+// wrapped internal/httpx sentinel; a failed 101 write returns its error.
 //
-// On success, Upgrade does not close c or read any further from it. The
-// caller owns c from that point on (e.g. to build a [Conn] on top of it).
-func (u *Upgrader) Upgrade(c net.Conn) (Handshake, error) {
+// On success, Handshake does not close nc or read past the read that
+// completed the header block; [Handshake.Buffered] holds a copy of any
+// bytes read past the request, or nil when there were none. The caller
+// owns nc and builds a server [Conn] on top of it with [NewServerConn]
+// and [WithHandshake].
+func (u *Upgrader) Handshake(nc net.Conn) (Handshake, error) {
 	if err := u.validateClientWindowBits(); err != nil {
 		return Handshake{}, err
 	}
@@ -226,17 +235,17 @@ func (u *Upgrader) Upgrade(c net.Conn) (Handshake, error) {
 	}
 	initial := min(4096, maxHeader)
 
-	data, filled, err := readHeaderBlock(c, pool.Get(initial), maxHeader)
+	data, filled, err := readHeaderBlock(nc, pool.Get(initial), maxHeader)
 	if err != nil {
 		if errors.Is(err, ErrHeaderTooLarge) {
-			writeErrorResponse(c, 431, "Request Header Fields Too Large", "")
+			writeErrorResponse(nc, 431, "Request Header Fields Too Large", "")
 		}
 		pool.Put(data)
 		return Handshake{}, err
 	}
 
 	reject := func(status int, reason, extraHeader string, rejErr error) (Handshake, error) {
-		writeErrorResponse(c, status, reason, extraHeader)
+		writeErrorResponse(nc, status, reason, extraHeader)
 		pool.Put(data)
 		return Handshake{}, rejErr
 	}
@@ -284,7 +293,7 @@ func (u *Upgrader) Upgrade(c net.Conn) (Handshake, error) {
 	}
 
 	resp := appendSwitchingProtocolsResponse(pool.Get(160+len(selected)), hf.key, selected, deflateParams, deflateOK)
-	_, werr := c.Write(resp)
+	_, werr := nc.Write(resp)
 	pool.Put(resp)
 	if werr != nil {
 		pool.Put(data)

@@ -317,6 +317,12 @@ func TestErrorsCarryNoPeerText(t *testing.T) {
 		"legacy UpgradeHTTP": {
 			run: runLegacyUpgradeHTTPPeerText,
 		},
+		"Upgrader.Handshake": {
+			run: runUpgraderHandshakePeerText,
+		},
+		"UpgradeHTTPNetConn": {
+			run: runUpgradeHTTPNetConnPeerText,
+		},
 	}
 	for groupName, group := range serverGroups {
 		t.Run(groupName, func(t *testing.T) {

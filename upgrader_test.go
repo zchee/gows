@@ -523,7 +523,7 @@ func TestUpgradeAllocs(t *testing.T) {
 
 	f := func() {
 		c.reset()
-		hs, err := u.Upgrade(c)
+		hs, err := u.Handshake(c)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -531,7 +531,7 @@ func TestUpgradeAllocs(t *testing.T) {
 	}
 
 	// Warm up more than testing.AllocsPerRun's single implicit warmup
-	// call: each Upgrade+Release cycles two independent internal/pool
+	// call: each Handshake+Release cycles two independent internal/pool
 	// size classes (the request buffer and the response buffer) through
 	// one shared wrapper pool, and under -race that combination measurably
 	// needs a few more iterations to reach steady state than a single
@@ -545,9 +545,9 @@ func TestUpgradeAllocs(t *testing.T) {
 	}
 
 	avg := testing.AllocsPerRun(200, f)
-	t.Logf("Upgrade (RawPath, Release'd) steady-state allocs/op: %.2f (race build: %v)", avg, gows.RaceEnabled)
+	t.Logf("Upgrader.Handshake (RawPath, Release'd) steady-state allocs/op: %.2f (race build: %v)", avg, gows.RaceEnabled)
 	if avg != 0 && !gows.RaceEnabled {
-		t.Errorf("Upgrade: %.2f allocs/op, want 0 (RawPath + Release)", avg)
+		t.Errorf("Upgrader.Handshake: %.2f allocs/op, want 0 (RawPath + Release)", avg)
 	}
 }
 

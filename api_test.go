@@ -17,6 +17,7 @@ package gows_test
 import (
 	"context"
 	"net"
+	"net/http"
 
 	"github.com/zchee/gows"
 )
@@ -29,4 +30,7 @@ var (
 
 	_ func(context.Context, string, ...gows.ConnOption) (*gows.Conn, gows.Handshake, error)               = gows.Dial
 	_ func(*gows.Dialer, context.Context, string, ...gows.ConnOption) (*gows.Conn, gows.Handshake, error) = (*gows.Dialer).Dial
+
+	_ func(*gows.Upgrader, net.Conn) (gows.Handshake, error)                                     = (*gows.Upgrader).Handshake
+	_ func(*gows.Upgrader, http.ResponseWriter, *http.Request) (net.Conn, gows.Handshake, error) = (*gows.Upgrader).UpgradeHTTPNetConn
 )

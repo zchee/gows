@@ -35,29 +35,41 @@ func UpgradeHTTP(w http.ResponseWriter, r *http.Request) (net.Conn, Handshake, e
 }
 
 // UpgradeHTTP performs the server side of a WebSocket opening handshake
-// (RFC 6455 §4.2) from within a net/http handler, for callers that need
-// to sit behind the rest of net/http's routing, middleware, and TLS
-// handling rather than owning a raw net.Conn directly (see
-// [Upgrader.Upgrade] for that path).
-//
-// Unlike [Upgrader.Upgrade], UpgradeHTTP validates the request using the
-// already-parsed r.Method, r.Header, and r.URL, which necessarily
-// allocates (e.g. converting header values to []byte for reuse with the
-// internal/httpx helpers); this is the accepted cost of interoperating
-// with net/http. [Upgrader.MaxHeaderBytes] and [Upgrader.RawPath] have no
-// effect here: header block size is already bounded by net/http's own
-// http.Server.MaxHeaderBytes, and Handshake.Path/Query always come from
-// the already-allocated r.URL.
-//
-// UpgradeHTTP hijacks the connection via
-// [http.ResponseController.Hijack], which fails (and so does
-// UpgradeHTTP) if the underlying http.ResponseWriter does not support
-// hijacking, e.g. an HTTP/2 request. Any bytes net/http had already
-// buffered from the client past the request headers (e.g. a pipelined
-// first WebSocket frame) are copied out and returned as
-// Handshake.Buffered; see [Handshake] for the contract a caller building
-// a Conn on top of the returned net.Conn must follow.
+// from within a net/http handler. It is equivalent to
+// [Upgrader.UpgradeHTTPNetConn].
 func (u *Upgrader) UpgradeHTTP(w http.ResponseWriter, r *http.Request) (net.Conn, Handshake, error) {
+	return u.UpgradeHTTPNetConn(w, r)
+}
+
+// UpgradeHTTPNetConn performs the server side of a WebSocket opening
+// handshake (RFC 6455 §4.2) from within a net/http handler and returns
+// the hijacked [net.Conn], for callers that need to sit behind the rest
+// of net/http's routing, middleware, and TLS handling while owning the
+// raw transport directly (see [Upgrader.Handshake] for handshaking on a
+// [net.Conn] without net/http).
+//
+// Unlike [Upgrader.Handshake], UpgradeHTTPNetConn validates the request
+// using the already-parsed r.Method, r.Header, and r.URL, which
+// necessarily allocates (e.g. converting header values to []byte for
+// reuse with the internal/httpx helpers); this is the accepted cost of
+// interoperating with net/http. [Upgrader.MaxHeaderBytes] and
+// [Upgrader.RawPath] have no effect here: header block size is already
+// bounded by net/http's own http.Server.MaxHeaderBytes, and
+// [Handshake.Path] and [Handshake.Query] always come from the
+// already-allocated r.URL.
+//
+// UpgradeHTTPNetConn hijacks the connection via
+// [http.ResponseController.Hijack]. On failure, [ErrInvalidWindowBits]
+// returns without touching w; a rejected request is answered with
+// [http.Error] (or 500 for invalid [Upgrader.ForwardResponseHeaders]);
+// a hijack failure (such as on HTTP/2) is answered with 500; and after
+// hijacking, a failed 101 write closes the hijacked connection and
+// returns the error. On success, any bytes net/http had already buffered
+// past the request headers are copied out and returned as
+// [Handshake.Buffered] (nil when there were none); build a server [Conn]
+// on top of the returned [net.Conn] with [NewServerConn] and
+// [WithHandshake].
+func (u *Upgrader) UpgradeHTTPNetConn(w http.ResponseWriter, r *http.Request) (net.Conn, Handshake, error) {
 	if err := u.validateClientWindowBits(); err != nil {
 		return nil, Handshake{}, err
 	}
