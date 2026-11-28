@@ -133,12 +133,13 @@ func (a *application) runServer(addr string) int {
 }
 
 func (a *application) serveConn(conn net.Conn) {
-	c, _, err := a.config.Upgrader.Upgrade(conn, gows.WithReadLimit(readLimit))
+	c, hs, err := a.config.Upgrader.Upgrade(conn, gows.WithReadLimit(readLimit))
 	if err != nil {
 		a.logger.Printf("upgrade %s: %v", conn.RemoteAddr(), err)
 		conn.Close()
 		return
 	}
+	hs.Release()
 	defer c.Close(context.Background(), gows.CloseNormalClosure, "")
 	a.echoLoop(c)
 }
