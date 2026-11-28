@@ -77,6 +77,11 @@ type DeflateReader interface {
 // github.com/klauspost/compress/flate (kept out of gows's own go.mod
 // by living in its own submodule).
 //
+// When gows reports a backend writer's Write or Flush error, it wraps the
+// error so callers can inspect it with [errors.Is] or [errors.As]. The writer
+// is caller-supplied code; gows does not filter the text of a Write or Flush
+// error it reports.
+//
 // A connection's own negotiated window bits ([Upgrader.NegotiateWindowBits],
 // [Dialer.WindowBits]) and the window bits [SetDeflateBackend] actually
 // runs with are independent knobs a caller must keep consistent: see
@@ -243,15 +248,15 @@ type Upgrader struct {
 	// http.Handler ever runs.
 	MaxHeaderBytes int
 
-	// RawPath, when true, makes [Upgrader.Upgrade] skip allocating
-	// Handshake.Path and Handshake.Query as strings; the caller must use
-	// [Handshake.RawPath] and [Handshake.RawQuery] instead, and must
-	// call [Handshake.Release] once it is done with those bytes. This
+	// RawPath, when true, makes [Upgrader.Upgrade] and [Upgrader.Handshake]
+	// skip the string conversions for Handshake.Path and Handshake.Query;
+	// use [Handshake.RawPath] and [Handshake.RawQuery] instead and call
+	// [Handshake.Release] when finished with those bytes. This
 	// trades the two allocations Upgrade otherwise makes on every call
 	// for an explicit buffer-lifetime obligation; see [Handshake.Release]
 	// for the exact contract. RawPath has no effect on
-	// [Upgrader.UpgradeHTTP], whose Path and Query always come from the
-	// already-parsed, already-allocated http.Request.URL.
+	// HTTP upgrades, which take Path and Query from r.URL.Path and
+	// r.URL.RawQuery.
 	RawPath bool
 
 	// EnableCompression, when true, makes [Upgrader.Upgrade] and
@@ -371,6 +376,13 @@ type Dialer struct {
 	// resolver or transport. It receives "tcp" as the network argument
 	// and "host:port" as addr. When [Dialer.Proxy] selects a proxy,
 	// NetDial receives the proxy's address rather than the origin's.
+	//
+	// NetDial may return a connection the caller already holds. Use a "ws"
+	// URL if it is already secured with TLS; a "wss" URL runs TLS over it.
+	// Once NetDial returns it successfully, a failed handshake closes it.
+	// Failures before NetDial is called leave the caller's connection alone.
+	// Each redirected hop calls NetDial again, so a one-shot dialer must
+	// return an error rather than supply the same connection twice.
 	NetDial func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	// HTTPHeader optionally supplies extra HTTP headers for the opening
@@ -456,9 +468,10 @@ type Dialer struct {
 	// bounded at 10 hops, past which Dial fails with
 	// [ErrTooManyRedirects] -- a redirect loop hits the same bound. A
 	// relative Location is resolved against the current URL; http and
-	// https Locations map to ws and wss. Only the final hop's
-	// [Handshake] (and [Handshake.Buffered]) is returned, and every
-	// intermediate connection is closed before the next hop is dialed.
+	// https Locations map to ws and wss. Only the final hop's [Handshake]
+	// is returned, and every intermediate connection is closed before the
+	// next hop is dialed. [Dialer.DialNetConn] returns that hop's read-ahead
+	// in [Handshake.Buffered]; [Dialer.Dial] gives those bytes to its [Conn].
 	// Each hop re-runs scheme, proxy, TLS, and port handling against
 	// its own URL; see [Dialer.HTTPHeader] for the credential-stripping
 	// rules applied on cross-origin hops.
@@ -574,10 +587,10 @@ type Dialer struct {
 	// copy whose Timeout is zero, because net/http otherwise wraps the 101
 	// body in a timer that makes it read-only.
 	//
-	// The returned net.Conn reads, writes, and closes through the 101
-	// response body, which first yields any bytes the transport read past
-	// the response (a frame the server sent together with the 101), so
-	// [Handshake.Buffered] is always nil on this path. Its deadlines and
+	// The 101 response body supplies any read-ahead, so [Handshake.Buffered]
+	// is nil on this path. [Dialer.DialNetConn] returns the [net.Conn] that
+	// [Dialer.Dial] wraps in a WebSocket [Conn] (see [Conn.NetConn]). This
+	// transport reads, writes, and closes through the body. Its deadlines and
 	// addresses are those of the connection the transport reported through
 	// [net/http/httptrace.ClientTrace.GotConn]; Dial adds its hook to any
 	// trace already in the context and keeps the last connection reported.
@@ -622,78 +635,72 @@ type Dialer struct {
 	HTTPClient *http.Client
 }
 
-// Handshake describes a completed WebSocket opening handshake, returned
-// by [Upgrader.Upgrade], [Upgrader.UpgradeHTTP], and [Dialer.Dial].
-//
-// Path access has two mutually exclusive modes:
-//   - Default: [Handshake.Path] / [Handshake.Query] are owned strings;
-//     [Handshake.Release] is a no-op.
-//   - [Upgrader.RawPath]: Path/Query stay empty; use [Handshake.RawPath]
-//     / [Handshake.RawQuery] and call [Handshake.Release] exactly once
-//     when finished. Mixing modes (reading Path after RawPath, or using
-//     RawPath slices after Release) is undefined.
+// Handshake describes a completed WebSocket opening handshake.
+// When [Upgrader.Upgrade] or [Upgrader.Handshake] succeeds with
+// [Upgrader.RawPath] set, call [Handshake.Release] when finished with
+// the raw path and query. Other handshakes do not need to be released.
 type Handshake struct {
-	// Path is the handshake request-target's path component (e.g.
-	// "/chat"), not percent-decoded. From [Upgrader.Upgrade] with
-	// [Upgrader.RawPath] set, Path is left as the empty string; use
-	// [Handshake.RawPath] instead. Not meaningful for [Dialer.Dial]
-	// (left as the empty string): the caller already knows the URL it
-	// dialed.
+	// Path is the part of the request-target before the first '?' on native
+	// server handshakes, without percent-decoding. HTTP upgrades use r.URL.Path
+	// (the decoded path supplied by net/http). Dials and native server
+	// handshakes with [Upgrader.RawPath] set leave Path empty.
 	Path string
-	// Query is the handshake request-target's query component (e.g.
-	// "room=1"), without the leading "?", not percent-decoded. Subject to
-	// the same [Upgrader.RawPath] caveat as Path.
+	// Query is the part of the request-target after the first '?' on native
+	// server handshakes, without percent-decoding. HTTP upgrades use
+	// r.URL.RawQuery. Like Path, Query is empty on dials and when the
+	// native server handshake uses [Upgrader.RawPath].
 	Query string
 	// Subprotocol is the negotiated subprotocol, or the empty string if
 	// none was negotiated. It is always either empty or exactly one of
 	// the strings offered via [Upgrader.Subprotocols] /
 	// [Dialer.Subprotocols] (never a newly allocated string).
 	Subprotocol string
-	// Buffered holds any bytes this package read from the connection
-	// past the end of the handshake request/response, i.e. data the
-	// peer pipelined immediately after the handshake bytes in the same
-	// write (most commonly, the first WebSocket frame). It is nil when
-	// there was none. A caller building a Conn on top of the returned
-	// net.Conn must treat Buffered as already-read data logically
-	// preceding anything subsequently read from the connection itself,
-	// or those bytes are lost.
+	// Buffered holds bytes already read past the opening handshake.
+	// [Upgrader.Handshake] and native [Dialer.DialNetConn] copy them from
+	// the handshake read; [Upgrader.UpgradeHTTPNetConn] copies bytes already
+	// buffered in the reader returned by Hijack. Buffered is nil when there
+	// were no such bytes. [Dial], [Upgrade], [UpgradeHTTP] and their
+	// corresponding methods always return nil here: their Conn consumes
+	// these bytes. [Dialer.DialNetConn] also
+	// returns nil here on the [Dialer.HTTPClient] path, where the response
+	// body retains them. Pass [WithHandshake] when constructing a Conn
+	// from a raw transport to consume Buffered before reading the transport.
 	Buffered []byte
 	// Compressed reports whether permessage-deflate (RFC 7692) was
-	// negotiated for this connection, via [Upgrader.EnableCompression] or
-	// [Dialer.EnableCompression]. Prefer
-	// [WithCompressionParams](hs.CompressionParams) when constructing the
-	// [Conn]; [WithCompression](hs.Compressed) is only equivalent when
-	// context-takeover policy does not matter (see [WithCompression]).
-	// Passing a hardcoded value instead of this field risks a Conn that
-	// disagrees with what the peer actually agreed to.
+	// negotiated for this connection. [WithHandshake] enables it only
+	// when this field is true.
 	Compressed bool
 
-	// CompressionParams reports the negotiated context-takeover
-	// configuration when Compressed is true (the zero value -- both
-	// directions no-context-takeover -- when Compressed is false, or
-	// when true but neither [Upgrader.AllowContextTakeover] nor
-	// [Dialer.AllowContextTakeover] was set). Pass it to
-	// [WithCompressionParams] instead of [WithCompression] when
-	// constructing a [Conn] that should honor context takeover;
-	// constructing with only WithCompression(hs.Compressed) always
-	// selects no-context-takeover for both directions regardless of what
-	// this field reports.
+	// CompressionParams holds the negotiated context-takeover settings and
+	// window limits. It is zero when Compressed is false. [WithHandshake]
+	// applies these parameters when constructing a Conn.
 	CompressionParams CompressionParams
 
-	// buf, if non-nil, is the pooled read buffer backing rawPath and
-	// rawQuery (only ever set by [Upgrader.Upgrade] with
-	// [Upgrader.RawPath] set). It must not be returned to the pool until
-	// the caller is done with those slices; see [Handshake.Release].
+	// buf backs the raw path and query until [Handshake.Release].
 	buf               []byte
 	rawPath, rawQuery []byte
 }
 
-// RawPath returns the handshake request-target's path component as a
-// subslice of the Upgrader's internal read buffer, avoiding the
-// allocation [Handshake.Path] requires. It is only populated when
-// [Upgrader.Upgrade] was called on an [Upgrader] with RawPath set; it is
-// nil otherwise (including always, for [Upgrader.UpgradeHTTP] and
-// [Dialer.Dial]).
+// WithHandshake configures [NewClientConn] or [NewServerConn] from a completed
+// handshake. The Conn reads hs.Buffered before reading the transport. It uses
+// hs.CompressionParams if hs.Compressed is true and disables compression otherwise.
+// Dial and upgrade entry points that return a [Conn] apply their own handshake
+// after caller options, overriding hs.
+func WithHandshake(hs Handshake) ConnOption {
+	buffered, compressed, params := hs.Buffered, hs.Compressed, hs.CompressionParams
+	if !compressed {
+		params = CompressionParams{}
+	}
+	return func(c *connConfig) {
+		c.buffered = buffered
+		c.compression = compressed
+		c.compressionParams = params
+	}
+}
+
+// RawPath returns a slice of the request-target before the first '?' for
+// [Upgrader.Upgrade] and [Upgrader.Handshake] with [Upgrader.RawPath] set.
+// It returns nil for other handshakes.
 //
 // The returned slice is valid until the first call to
 // [Handshake.Release]; see there for the full lifetime contract.
@@ -706,17 +713,11 @@ func (h *Handshake) RawPath() []byte { return h.rawPath }
 // for its lifetime.
 func (h *Handshake) RawQuery() []byte { return h.rawQuery }
 
-// Release returns the handshake's internal read buffer, if any, to the
-// shared buffer pool (internal/pool) for reuse by a future handshake.
-// Call it once you are done with any slices returned by
-// [Handshake.RawPath] or [Handshake.RawQuery]; [Handshake.Path] and
-// [Handshake.Query], when populated, are independent strings and remain
-// valid after Release regardless.
-//
-// After Release, RawPath and RawQuery return nil; the underlying array
-// may be handed out to a wholly unrelated connection's handshake
-// immediately afterwards; a slice obtained from RawPath/RawQuery before
-// the call to Release must not be read after it.
+// Release relinquishes the buffer backing [Handshake.RawPath] and
+// [Handshake.RawQuery] so it can be reused. Call it on one copy of the
+// Handshake when finished with both slices. Do not use either slice or
+// release a second copy afterward. RawPath and RawQuery then return nil
+// on the receiver; Path and Query strings remain valid.
 //
 // Release is a no-op, and safe to call, when there is nothing to
 // release -- e.g. RawPath mode was never used for this Handshake, or

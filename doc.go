@@ -16,51 +16,54 @@
 // including the permessage-deflate compression extension defined in
 // RFC 7692, using only the standard library.
 //
-// The package supports both endpoint roles. A server accepts an HTTP
-// upgrade with [Upgrade] or [UpgradeHTTP] (or a configured [Upgrader])
-// and wraps the underlying [net.Conn] with [NewServerConn]; a client
-// establishes a connection with [Dial] (or a configured [Dialer]) and
-// wraps it with [NewClientConn]. [Dialer.HTTPClient] sends the opening
-// handshake through a caller's [net/http.Client] instead. On either path a
-// refused handshake fails with an [UnexpectedStatusError] carrying the
-// status, the response headers and, with [Dialer.MaxErrorBodyBytes] set,
+// [Dial] connects to a WebSocket server. [Upgrade] accepts a connection
+// from a listener; [UpgradeHTTP] accepts a request in an HTTP handler.
+// All three return a [Conn] and a [Handshake] on success. The Conn reads
+// any bytes buffered past the handshake first and uses the negotiated
+// compression settings. These take precedence over caller options, and
+// the returned [Handshake.Buffered] is nil. Use [Dialer] or [Upgrader]
+// to configure the handshake, for example to negotiate a subprotocol.
+// [Dialer.HTTPClient] sends the handshake through a caller's [net/http.Client].
+// The dial context bounds the handshake only. If the error includes an
+// [*UnexpectedStatusError], inspect its status code. A parsed final response
+// can also supply headers and, with a positive [Dialer.MaxErrorBodyBytes],
 // the start of the body.
 //
-// A [Conn] exchanges messages either whole, with [Conn.ReadMessage] and
-// [Conn.WriteMessage], or as streams, with [Conn.NextReader] and
-// [Conn.NextWriter]. [Conn.Serve] runs a single-goroutine callback loop
-// that drains every complete buffered message per wakeup and, combined
-// with [Conn.WriteMessageBuffered] and [Conn.Flush], coalesces replies
-// into a single write. A [PreparedMessage] encodes a payload once for
-// broadcast across many server-role connections via
-// [Conn.WritePreparedMessage] (client-role Conns are rejected: frames
-// are precomputed unmasked, which RFC 6455 §5.1 forbids reusing on the
-// client). The closing handshake is driven
-// with [Conn.Close] (or the context-bounded [Conn.CloseContext]) when
-// the calling goroutine owns the read side, or started with
-// [Conn.WriteClose] from any goroutine while a reader is active.
-// [Conn.CloseNow] closes a connection abruptly from any goroutine, also
-// while another one is blocked reading or writing, and
-// [Conn.ReadMessageContext] and [Conn.WriteMessageContext] close it the
-// same way when their context ends during the call. Any number of
-// goroutines may write; reads belong to one goroutine at a time. The
-// frame-level primitives
-// ([Header], [DecodeHeader], [AppendHeader]) are exported for callers
-// that need to process frames directly.
+// For a handshake without constructing a Conn, use [Dialer.DialNetConn],
+// [Upgrader.Handshake], or [Upgrader.UpgradeHTTPNetConn]. To start framing
+// messages on the upgraded transport, pass [WithHandshake] to [NewClientConn]
+// or [NewServerConn]. To inspect the transport of an existing Conn, use
+// [Conn.NetConn]; do not read, write, or close that transport directly.
 //
-// permessage-deflate is negotiated through the EnableCompression fields
-// of [Upgrader] and [Dialer] and enabled per connection with
-// [WithCompression] or [WithCompressionParams]. The compressor backend
-// is pluggable via [SetDeflateBackend]; the default is the standard
-// library's compress/flate, and an optional klauspost/compress backend
-// ships in the separate flatekp module so the root module stays free of
-// third-party dependencies. [NewPreparedMessage] freezes any compressed
-// frame against the backend active at construction time -- a later
-// [SetDeflateBackend] does not rebuild existing [PreparedMessage] values.
-// Optional surfaces beyond the core RFC handshake include
-// [Dialer.Proxy] / [Dialer.CheckRedirect], [Upgrader.RawPath] zero-copy
-// path access, and fine-grained window / context-takeover knobs on
-// [Upgrader] and [Dialer].
+// Use [Conn.ReadMessage] and [Conn.WriteMessage] for whole messages or
+// [Conn.NextReader] and [Conn.NextWriter] for streams. One goroutine owns
+// the read side; any number may write. [Conn.Serve] calls a handler for each
+// data message. Between drain rounds it flushes replies still queued with
+// [Conn.WriteMessageBuffered]. If the handler returns an error, Serve discards
+// the pending batch. Use
+// [Conn.WritePreparedMessage] to broadcast the same [PreparedMessage] on
+// multiple server connections. If a transport write fails and gows retains the
+// error, it starts closing the transport. The retained error wraps its cause and
+// matches [net.ErrClosed], and in message mode later [Conn.WriteMessage]
+// calls return it. To work with individual
+// frames instead, use [Conn.ReadFrame] and [Conn.WriteFrame]; frame and
+// message methods cannot be mixed on the same Conn.
+//
+// In message mode, call [Conn.Close] on the reading goroutine or after it
+// has returned. Its context deadline (or [WithCloseTimeout] if none is set)
+// covers transport reads and writes in the closing handshake, not compressor
+// work or the transport's own Close. While
+// another goroutine reads, use [Conn.WriteClose] to send the frame and let
+// the reader consume the reply. In either message or frame mode, any goroutine
+// may call [Conn.CloseNow] to close the transport without the handshake.
+// [Conn.ReadMessageContext] and [Conn.WriteMessageContext] close the transport
+// if their context ends during the call.
+//
+// Set EnableCompression on [Upgrader] and [Dialer] to negotiate
+// permessage-deflate. [SetDeflateBackend] selects the compressor; the default
+// uses compress/flate, and the separate flatekp module provides a
+// klauspost/compress backend. [NewPreparedMessage] uses the backend active
+// at construction; changing the backend does not rebuild existing messages.
 //
 // The implementation targets strict RFC conformance (validated against
 // the full Autobahn|Testsuite matrix in both directions) and high

@@ -343,6 +343,21 @@ func echoRoundTrip(t *testing.T, cli *gows.Conn, op gows.Opcode, p []byte) {
 	}
 }
 
+type upgradeResult struct {
+	conn *gows.Conn
+	hs   gows.Handshake
+	err  error
+}
+
+func startServerUpgrade(u *gows.Upgrader, nc net.Conn) <-chan upgradeResult {
+	result := make(chan upgradeResult, 1)
+	go func() {
+		c, hs, err := u.Upgrade(nc)
+		result <- upgradeResult{c, hs, err}
+	}()
+	return result
+}
+
 // TestIntegrationEchoFlatekpBothEnds drives a full gows handshake and
 // message echo with the flatekp/klauspost backend active process-wide
 // and a negotiated sub-15 window on both the Upgrader (server,
@@ -354,14 +369,7 @@ func TestIntegrationEchoFlatekpBothEnds(t *testing.T) {
 	withGoWSDeflateBackend(t, flatekp.Backend(), 6, 10)
 
 	srvConn, cliConn := net.Pipe()
-	serverErr := make(chan error, 1)
-	serverHS := make(chan gows.Handshake, 1)
-	go func() {
-		u := &gows.Upgrader{EnableCompression: true, NegotiateWindowBits: true}
-		hs, err := u.Upgrade(srvConn)
-		serverErr <- err
-		serverHS <- hs
-	}()
+	serverResult := startServerUpgrade(&gows.Upgrader{EnableCompression: true, NegotiateWindowBits: true}, srvConn)
 
 	d := &gows.Dialer{
 		EnableCompression: true,
@@ -370,22 +378,20 @@ func TestIntegrationEchoFlatekpBothEnds(t *testing.T) {
 			return cliConn, nil
 		},
 	}
-	conn, clientHS, err := d.Dial(t.Context(), "ws://example.invalid/")
+	cli, clientHS, err := d.Dial(t.Context(), "ws://example.invalid/")
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
-	closeConnOnCleanup(t, conn)
-	if err := <-serverErr; err != nil {
-		t.Fatalf("Upgrade: %v", err)
+	closeConnOnCleanup(t, cliConn)
+	server := <-serverResult
+	if server.err != nil {
+		t.Fatalf("Upgrade: %v", server.err)
 	}
-	hs := <-serverHS
-	if !hs.Compressed || !clientHS.Compressed {
-		t.Fatalf("Compressed = server:%v client:%v, want both true", hs.Compressed, clientHS.Compressed)
+	if !server.hs.Compressed || !clientHS.Compressed {
+		t.Fatalf("Compressed = server:%v client:%v, want both true", server.hs.Compressed, clientHS.Compressed)
 	}
 
-	srv := gows.NewServerConn(srvConn, gows.WithCompression(true))
-	cli := gows.NewClientConn(conn, gows.WithCompression(true))
-	done := runServerEchoLoop(srv)
+	done := runServerEchoLoop(server.conn)
 
 	payloads := payloadFixtures()
 	for kind, p := range payloads {
@@ -393,7 +399,7 @@ func TestIntegrationEchoFlatekpBothEnds(t *testing.T) {
 			echoRoundTrip(t, cli, gows.OpcodeBinary, p)
 		})
 	}
-	_ = cli.Close(gows.CloseNormalClosure, "bye")
+	_ = cli.Close(t.Context(), gows.CloseNormalClosure, "bye")
 	<-done
 }
 
@@ -401,27 +407,17 @@ func TestIntegrationBareClientMaxWindowBitsSub15(t *testing.T) {
 	withGoWSDeflateBackend(t, flatekp.Backend(), 6, 9)
 
 	srvConn, cliConn := net.Pipe()
-	serverResult := make(chan struct {
-		hs  gows.Handshake
-		err error
-	}, 1)
-	go func() {
-		u := &gows.Upgrader{EnableCompression: true, NegotiateWindowBits: true, ClientWindowBits: 9, AllowContextTakeover: true}
-		hs, err := u.Upgrade(srvConn)
-		serverResult <- struct {
-			hs  gows.Handshake
-			err error
-		}{hs, err}
-	}()
+	u := &gows.Upgrader{EnableCompression: true, NegotiateWindowBits: true, ClientWindowBits: 9, AllowContextTakeover: true}
+	serverResult := startServerUpgrade(u, srvConn)
 	d := &gows.Dialer{
 		EnableCompression: true, OfferClientMaxWindowBits: true, ServerWindowBits: 9, AllowContextTakeover: true,
 		NetDial: func(context.Context, string, string) (net.Conn, error) { return cliConn, nil },
 	}
-	conn, clientHS, err := d.Dial(t.Context(), "ws://example.invalid/")
+	cli, clientHS, err := d.Dial(t.Context(), "ws://example.invalid/")
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
-	closeConnOnCleanup(t, conn)
+	closeConnOnCleanup(t, cliConn)
 	server := <-serverResult
 	if server.err != nil {
 		t.Fatalf("Upgrade: %v", server.err)
@@ -429,12 +425,10 @@ func TestIntegrationBareClientMaxWindowBitsSub15(t *testing.T) {
 	if clientHS.CompressionParams.ClientMaxWindowBits != 9 || clientHS.CompressionParams.ServerMaxWindowBits != 9 {
 		t.Fatalf("client negotiated params = %+v, want both window ceilings 9", clientHS.CompressionParams)
 	}
-	srv := gows.NewServerConn(srvConn, gows.WithCompressionParams(server.hs.CompressionParams))
-	cli := gows.NewClientConn(conn, gows.WithCompressionParams(clientHS.CompressionParams))
-	done := runServerEchoLoop(srv)
+	done := runServerEchoLoop(server.conn)
 	echoRoundTrip(t, cli, gows.OpcodeBinary, []byte(strings.Repeat("bare sub-15 takeover payload ", 80)))
 	echoRoundTrip(t, cli, gows.OpcodeBinary, []byte(strings.Repeat("bare sub-15 takeover payload ", 80)))
-	_ = cli.Close(gows.CloseNormalClosure, "")
+	_ = cli.Close(t.Context(), gows.CloseNormalClosure, "")
 	<-done
 }
 
@@ -448,14 +442,7 @@ func TestIntegrationEchoMixedNegotiation(t *testing.T) {
 	withGoWSDeflateBackend(t, flatekp.Backend(), 6, 10)
 
 	srvConn, cliConn := net.Pipe()
-	serverErr := make(chan error, 1)
-	serverHS := make(chan gows.Handshake, 1)
-	go func() {
-		u := &gows.Upgrader{EnableCompression: true, NegotiateWindowBits: true}
-		hs, err := u.Upgrade(srvConn)
-		serverErr <- err
-		serverHS <- hs
-	}()
+	serverResult := startServerUpgrade(&gows.Upgrader{EnableCompression: true, NegotiateWindowBits: true}, srvConn)
 
 	d := &gows.Dialer{
 		EnableCompression: true, // WindowBits left at its zero value.
@@ -463,24 +450,22 @@ func TestIntegrationEchoMixedNegotiation(t *testing.T) {
 			return cliConn, nil
 		},
 	}
-	conn, clientHS, err := d.Dial(t.Context(), "ws://example.invalid/")
+	cli, clientHS, err := d.Dial(t.Context(), "ws://example.invalid/")
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
-	closeConnOnCleanup(t, conn)
-	if err := <-serverErr; err != nil {
-		t.Fatalf("Upgrade: %v", err)
+	closeConnOnCleanup(t, cliConn)
+	server := <-serverResult
+	if server.err != nil {
+		t.Fatalf("Upgrade: %v", server.err)
 	}
-	hs := <-serverHS
-	if !hs.Compressed || !clientHS.Compressed {
-		t.Fatalf("Compressed = server:%v client:%v, want both true", hs.Compressed, clientHS.Compressed)
+	if !server.hs.Compressed || !clientHS.Compressed {
+		t.Fatalf("Compressed = server:%v client:%v, want both true", server.hs.Compressed, clientHS.Compressed)
 	}
 
-	srv := gows.NewServerConn(srvConn, gows.WithCompression(true))
-	cli := gows.NewClientConn(conn, gows.WithCompression(true))
-	done := runServerEchoLoop(srv)
+	done := runServerEchoLoop(server.conn)
 	echoRoundTrip(t, cli, gows.OpcodeText, []byte(strings.Repeat("mixed negotiation echo payload ", 40)))
-	_ = cli.Close(gows.CloseNormalClosure, "")
+	_ = cli.Close(t.Context(), gows.CloseNormalClosure, "")
 	<-done
 }
 

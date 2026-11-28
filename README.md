@@ -1,8 +1,9 @@
 # gows
 
-A zero-dependency [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455) /
-[RFC 7692](https://www.rfc-editor.org/rfc/rfc7692) (permessage-deflate)
-WebSocket library for Go, engineered for performance and conformance.
+gows implements [WebSocket](https://www.rfc-editor.org/rfc/rfc6455) and
+[permessage-deflate](https://www.rfc-editor.org/rfc/rfc7692) in Go using only
+the standard library. Use `Dial` to connect to a server, `UpgradeHTTP` to
+accept a request in an HTTP handler, or `Upgrade` on a connection you accepted.
 
 > **Benchmark evidence status (2026-07-15):** every numeric performance
 > statement in this README, including the feature bullets and tables below,
@@ -19,8 +20,8 @@ WebSocket library for Go, engineered for performance and conformance.
 - **Zero-dependency core.** Every package in the root module — `gows`
   itself, `internal/*`, and the Autobahn conformance tooling under
   `autobahn/` — imports only the standard library: the root `go.mod`
-  carries no `require` directives at all, and the module ships without a
-  `go.sum`. The comparison libraries only ever appear in the separate
+  has no `require` directives, and the tracked `go.sum` is empty.
+  The comparison libraries only appear in the separate
   `bench/` Go module, never in the core module's dependency graph.
 - **SIMD frame masking** (SSE2 / AVX2 / AVX-512 on amd64, NEON on arm64),
   runtime-dispatched by CPU feature detection with a `GOWS_SIMD` kill
@@ -45,10 +46,10 @@ WebSocket library for Go, engineered for performance and conformance.
   size, with zero regression on pure-ASCII input (calibration documented
   in [`internal/utf8x`](internal/utf8x/)'s godocs).
   Its historical calibration is not a current macro-performance claim.
-- **Zero-copy handshake.** A historical `BenchmarkUpgrade` run measured
-  `Upgrader{RawPath: true}.Upgrade` at
-  **363-369 ns/op, 0 B/op, 0 allocs/op** (~2.6-2.7× faster than a gobwas
-  reference point of 973 ns/op), reproducible via `BenchmarkUpgrade`.
+- **Handshake without constructing a `Conn`.** A historical `BenchmarkUpgrade`
+  run measured **363-369 ns/op, 0 B/op, 0 allocs/op** with `RawPath` enabled
+  (~2.6-2.7× faster than a gobwas reference point of 973 ns/op). The benchmark
+  exercises `Upgrader.Handshake`, not the `Conn`-returning `Upgrader.Upgrade`.
 - **0-allocation `ReadMessage`, ≤1-allocation `WriteMessage`.**
   Historical microbenchmarks reported `BenchmarkConnReadMessage`: 0 B/op,
   0 allocs/op (~49.5 ns/op, ~20.7 GB/s), and
@@ -99,8 +100,9 @@ WebSocket library for Go, engineered for performance and conformance.
   example); its `Error()` text never includes peer content.
 - **Writes from any number of goroutines, abrupt close, context-bound
   I/O.** `WriteMessage`, `WriteMessageBuffered` and `WritePreparedMessage`
-  are safe from any number of goroutines beside the single reader; while a
-  `NextWriter` stream is open they return `ErrWriterBusy`. `Conn.CloseNow`
+  are safe from any number of goroutines beside the single reader. On an
+  open, writable connection, an active `NextWriter` stream makes otherwise
+  valid calls to those methods return `ErrWriterBusy`. `Conn.CloseNow`
   closes a connection from any goroutine, also while another one is
   blocked reading or writing. `Conn.ReadMessageContext` and
   `Conn.WriteMessageContext` close it the same way when their context
@@ -312,15 +314,26 @@ tracked receipt and evaluator described in [`bench/README.md`](bench/README.md).
 
 ## Quick start
 
-### Server (zero-copy `net.Conn`)
+`Dial`, `Upgrade`, and `UpgradeHTTP` return `(*gows.Conn, gows.Handshake, error)`.
+Use the `Conn` directly for WebSocket I/O. Use the `Handshake` to inspect the
+selected subprotocol or compression parameters. The `Conn` reads any bytes
+buffered past the handshake first, so the returned `Handshake.Buffered` is nil.
+Pass connection options such as `WithReadLimit` to any of the three calls;
+options cannot override the buffered bytes or negotiated compression settings.
 
-For callers that own a raw listener and want the zero-allocation handshake
-path:
+[`TestREADMECodeBlocksCompile`](readme_test.go) checks that every Go example
+in this README compiles against the local module.
+
+### Server (`net.Conn`)
+
+On a connection from your listener, `Upgrader.Upgrade` performs the handshake.
+It leaves the connection open on failure; the caller must close it.
 
 ```go
 package main
 
 import (
+	"context"
 	"log"
 	"net"
 
@@ -328,14 +341,14 @@ import (
 )
 
 func main() {
-	ln, err := net.Listen("tcp", ":9001")
+	ln, err := net.Listen("tcp", "127.0.0.1:9001")
 	if err != nil {
 		log.Fatal(err)
 	}
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
-			continue
+			log.Fatal(err)
 		}
 		go serve(conn)
 	}
@@ -343,16 +356,12 @@ func main() {
 
 func serve(conn net.Conn) {
 	up := gows.Upgrader{EnableCompression: true}
-	hs, err := up.Upgrade(conn)
+	c, _, err := up.Upgrade(conn, gows.WithReadLimit(1<<20))
 	if err != nil {
 		conn.Close()
 		return
 	}
-	c := gows.NewServerConn(conn,
-		gows.WithBuffered(hs.Buffered),
-		gows.WithCompression(hs.Compressed),
-	)
-	defer c.Close(gows.CloseNormalClosure, "")
+	defer c.Close(context.Background(), gows.CloseNormalClosure, "")
 
 	for {
 		op, payload, err := c.ReadMessage()
@@ -366,35 +375,11 @@ func serve(conn net.Conn) {
 }
 ```
 
-For reply-heavy servers (echo, RPC-over-WebSocket, fan-in aggregation),
-prefer the drain-and-coalesce loop — it is the shape the pipelined
-benchmark numbers above were measured with:
-
-```go
-func serve(conn net.Conn) {
-	up := gows.Upgrader{EnableCompression: true}
-	hs, err := up.Upgrade(conn)
-	if err != nil {
-		conn.Close()
-		return
-	}
-	c := gows.NewServerConn(conn,
-		gows.WithBuffered(hs.Buffered),
-		gows.WithCompression(hs.Compressed),
-	)
-	defer c.Close(gows.CloseNormalClosure, "")
-
-	// Serve drains every complete message per wakeup and flushes the
-	// buffered replies in a single write before blocking again.
-	_ = c.Serve(func(op gows.Opcode, payload []byte) error {
-		return c.WriteMessageBuffered(op, payload)
-	})
-}
-```
-
 ### Server (`net/http`)
 
-For callers behind `net/http`'s routing, middleware, or TLS termination:
+In an HTTP handler, use `UpgradeHTTP` to hijack the connection. This echo
+handler uses `Serve` and `WriteMessageBuffered` to send replies to buffered
+messages in batches.
 
 ```go
 package main
@@ -408,37 +393,37 @@ import (
 
 func main() {
 	http.HandleFunc("/ws", handleWS)
-	log.Fatal(http.ListenAndServe(":9001", nil))
+	log.Fatal(http.ListenAndServe("127.0.0.1:9001", nil))
 }
 
 func handleWS(w http.ResponseWriter, r *http.Request) {
-	conn, hs, err := gows.UpgradeHTTP(w, r)
+	up := gows.Upgrader{
+		OriginCheck: func(origin []byte) bool {
+			return len(origin) == 0 || string(origin) == "http://127.0.0.1:9001"
+		},
+	}
+	c, _, err := up.UpgradeHTTP(w, r, gows.WithReadLimit(1<<20))
 	if err != nil {
 		return
 	}
-	c := gows.NewServerConn(conn,
-		gows.WithBuffered(hs.Buffered),
-		gows.WithCompression(hs.Compressed),
-	)
-	defer c.Close(gows.CloseNormalClosure, "")
-
-	for {
-		op, payload, err := c.ReadMessage()
-		if err != nil {
-			return
-		}
-		if err := c.WriteMessage(op, payload); err != nil {
-			return
-		}
-	}
+	defer c.CloseNow()
+	_ = c.Serve(func(op gows.Opcode, payload []byte) error {
+		return c.WriteMessageBuffered(op, payload)
+	})
 }
 ```
 
-`gows.UpgradeHTTP(w, r)` is a convenience wrapper for the zero-value
-`Upgrader`; use `(&gows.Upgrader{...}).UpgradeHTTP(w, r)` directly to set
-`EnableCompression`, `Subprotocols`, or `OriginCheck`.
+`gows.UpgradeHTTP` uses a zero-value `Upgrader`, which accepts every origin.
+Set `OriginCheck` to enforce your application's browser origin policy.
+`UpgradeHTTP` writes an HTTP error for a rejected request or a failed hijack.
+Invalid window settings leave the response writer untouched. If the 101
+response fails after the hijack, `UpgradeHTTP` closes the hijacked connection.
 
 ### Client
+
+`gows.Dial` accepts `ws` and `wss` URLs. Its context bounds the opening
+handshake, not the lifetime of the connection. Use a `Dialer` to configure
+compression, subprotocols, or the transport.
 
 ```go
 package main
@@ -446,40 +431,40 @@ package main
 import (
 	"context"
 	"log"
+	"time"
 
 	"github.com/zchee/gows"
 )
 
 func main() {
-	dialer := gows.Dialer{EnableCompression: true}
-	conn, hs, err := dialer.Dial(context.Background(), "ws://127.0.0.1:9001/ws")
-	if err != nil {
+	if err := echo(); err != nil {
 		log.Fatal(err)
 	}
-	c := gows.NewClientConn(conn,
-		gows.WithBuffered(hs.Buffered),
-		gows.WithCompression(hs.Compressed),
-	)
-	defer c.Close(gows.CloseNormalClosure, "")
+}
+
+func echo() error {
+	ctx := context.Background()
+	c, hs, err := gows.Dial(ctx, "ws://127.0.0.1:9001/ws", gows.WithReadLimit(1<<20))
+	if err != nil {
+		return err
+	}
+	defer c.CloseNow()
+	log.Printf("peer=%s subprotocol=%q", c.NetConn().RemoteAddr(), hs.Subprotocol)
 
 	if err := c.WriteMessage(gows.OpcodeText, []byte("hello")); err != nil {
-		log.Fatal(err)
+		return err
 	}
 	op, payload, err := c.ReadMessage()
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	log.Printf("received opcode=%d payload=%q", op, payload)
+
+	closeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return c.Close(closeCtx, gows.CloseNormalClosure, "")
 }
 ```
-
-Always pass `hs.Buffered` (any handshake-pipelined bytes) and
-`hs.Compressed` (whether permessage-deflate was actually negotiated, which
-may differ from what was requested) into `WithBuffered`/`WithCompression`
-— constructing a `Conn` with a hardcoded compression flag instead of the
-handshake's own answer risks disagreeing with what the peer actually
-agreed to. All four examples above are verified to compile against this
-module (`go build`/`go vet`, clean) as part of writing this document.
 
 ### Client through an `*http.Client`
 
@@ -500,7 +485,7 @@ import (
 // apply, and returns a refused handshake's status as an error.
 func open(ctx context.Context, hc *http.Client, url string) (*gows.Conn, error) {
 	dialer := gows.Dialer{HTTPClient: hc, MaxErrorBodyBytes: 4096}
-	conn, hs, err := dialer.Dial(ctx, url)
+	c, _, err := dialer.Dial(ctx, url)
 	if refused, ok := errors.AsType[*gows.UnexpectedStatusError](err); ok {
 		// refused.Header and refused.Body hold the server's response.
 		return nil, fmt.Errorf("handshake refused with status %d: %w", refused.StatusCode, err)
@@ -508,15 +493,11 @@ func open(ctx context.Context, hc *http.Client, url string) (*gows.Conn, error) 
 	if err != nil {
 		return nil, err
 	}
-	return gows.NewClientConn(conn,
-		gows.WithBuffered(hs.Buffered),
-		gows.WithCompression(hs.Compressed),
-	), nil
+	return c, nil
 }
 
 func main() {
-	// MaxErrorBodyBytes makes Dial read a refusal's body, and only the
-	// context bounds that read: give it a deadline.
+	// The server can stall while Dial reads a refusal body.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	c, err := open(ctx, http.DefaultClient, "ws://127.0.0.1:9001/ws")
@@ -545,8 +526,79 @@ early end of the response, a transport timeout (as
 (`ErrTooManyRedirects` when the client has none). Any other failure, such
 as a malformed response, a proxy's refusal or another error of your own
 `RoundTripper`, is reported as `ErrHTTPRequestFailed` without `net/http`'s
-text, which could quote the peer. This example is verified to compile
-like the ones above.
+text, which could quote the peer.
+
+### Working with a `net.Conn`
+
+To inspect a connection's addresses or set deadlines, use `c.NetConn()`.
+Do not read, write, or close it directly: those operations bypass WebSocket
+framing and the `Conn`'s state. On a native `ws` dial this is the dialed
+connection; on `wss` it is the `*tls.Conn`. With `Dialer.HTTPClient` it is a
+wrapper around the HTTP 101 response body, not the underlying socket.
+
+To supply a Unix socket or an existing connection to `Dial`, set `Dialer.NetDial`.
+Once `NetDial` returns a connection successfully, a failed handshake closes it.
+If you enable redirects, `NetDial` must supply a new connection for each hop.
+
+If you need to own the transport separately, use the handshake-only methods:
+
+| Starting point | Handshake call | To start using gows framing |
+|---|---|---|
+| Client | `nc, hs, err := d.DialNetConn(ctx, url)` | `gows.NewClientConn(nc, gows.WithHandshake(hs))` |
+| Server with an accepted `net.Conn` | `hs, err := up.Handshake(nc)` | `gows.NewServerConn(nc, gows.WithHandshake(hs))` |
+| Server in an HTTP handler | `nc, hs, err := up.UpgradeHTTPNetConn(w, r)` | `gows.NewServerConn(nc, gows.WithHandshake(hs))` |
+
+Check `err` before constructing the `Conn`. `WithHandshake` preserves any
+bytes buffered past the handshake and applies the negotiated compression
+settings. With `Dialer.HTTPClient`, `hs.Buffered` is nil even for `DialNetConn`:
+the response body supplies those bytes. With `Upgrader.RawPath` on an accepted
+connection, call `hs.Release()` when finished with `hs.RawPath()` and `hs.RawQuery()`.
+
+### Closing a connection
+
+- **Graceful, message mode:** `c.Close(ctx, code, reason)` sends a Close frame,
+  waits for the peer's Close, and closes the transport. Call it on the reading
+  goroutine or after that goroutine has returned. The write and wait share the
+  context deadline, or `WithCloseTimeout` if there is no deadline. Do not change
+  transport deadlines during the handshake.
+- **Graceful, message mode with another goroutine reading:** call `c.WriteClose(code, reason)`.
+  It does not wait for a reply. With `ReadMessage`, read until an error;
+  a peer Close returns `*gows.CloseError`. The received reason is in `Reason`,
+  not the error text.
+- **Graceful, frame mode:** send the Close with `WriteFrame`. Once `ReadFrame`
+  has returned the peer's Close frame and your Close has been sent, call `CloseNow`.
+- **Abrupt, either mode:** `c.CloseNow()` closes the transport without sending
+  a Close frame and interrupts blocked I/O. Any goroutine can call it. It does
+  not invalidate an already returned frame payload. The reader releases buffers
+  when it observes the closed transport. In message mode, `Close` can also
+  release them after the reader has stopped.
+
+Do not retry a failed transport write on the same connection. If gows retained
+the error, later message-mode `WriteMessage` calls return it. A retained error
+wraps its cause and matches `net.ErrClosed`.
+An empty message-mode `Flush` still
+returns nil. A graceful `Close` on an already closed message-mode connection
+returns nil; it does not report an earlier write failure.
+
+## Migrating from other Go WebSocket libraries
+
+### From `github.com/coder/websocket`
+
+| coder/websocket | gows |
+|---|---|
+| `websocket.Dial(ctx, url, opts)` | `gows.Dial(ctx, url)` or `d.Dial(ctx, url)` with a configured `gows.Dialer`. The second result is a `gows.Handshake`, not an `*http.Response`. Check the error for `*gows.UnexpectedStatusError` to get the HTTP status when available. |
+| `websocket.Accept(w, r, opts)` | `up.UpgradeHTTP(w, r)` returns a `*gows.Conn`, `gows.Handshake`, and error. Set `up.OriginCheck` explicitly to retain an origin restriction; unlike coder's default, gows accepts every origin by default. |
+| `c.Close(code, reason)` | `c.Close(ctx, gows.CloseCode(code), reason)` only on the reading goroutine or after it returns. If another goroutine is reading, use `WriteClose` and let that reader consume the reply. |
+| `c.CloseNow()` | `c.CloseNow()` closes without a WebSocket handshake, including from a goroutine other than the reader. |
+
+### From `github.com/gorilla/websocket`
+
+| gorilla/websocket | gows |
+|---|---|
+| `d.Dial(url, header)` or `d.DialContext(ctx, url, header)` | Set `gows.Dialer.HTTPHeader`, then call `d.Dial(ctx, url)`. Use `gows.Dial(ctx, url)` for defaults. Inspect the returned `gows.Handshake` on success. On failure, check the error for `*gows.UnexpectedStatusError` to get the HTTP status when available. |
+| `up.Upgrade(w, r, header)` | Use `up.UpgradeHTTP(w, r)`, not `up.Upgrade(nc)`. Set `OriginCheck` to preserve gorilla's default origin restriction. For extra response headers, add them to `w.Header()` before the call and enable `ForwardResponseHeaders`. |
+| `c.Close()` (gorilla has no `CloseNow` method) | `c.CloseNow()` closes the transport without a Close frame. It can run alongside the reader. |
+| `c.WriteControl(websocket.CloseMessage, data, deadline)` | `c.WriteClose(code, reason)` sends a Close frame without waiting. To bound the write, use `c.SetWriteDeadline(deadline)`; this affects all writers. For the full handshake, use `c.Close(ctx, code, reason)` on the reading goroutine or after it has returned. |
 
 ## Conformance
 
