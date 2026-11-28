@@ -15,7 +15,6 @@
 package gows_test
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
@@ -226,86 +225,65 @@ func TestUpgraderHandshakeLeavesConn(t *testing.T) {
 	}
 }
 
-type hijackCaptureWriter struct {
-	http.ResponseWriter
-	hijacked net.Conn
-}
-
-func (w *hijackCaptureWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
-	if err != nil {
-		return nil, nil, err
-	}
-	w.hijacked = conn
-	return conn, rw, nil
-}
-
 func TestUpgradeHTTPNetConn(t *testing.T) {
-	pipelinedFrame := maskedClientTextFrame([]byte("pipelined"))
-	after101Frame := maskedClientTextFrame([]byte("after-101"))
+	frame := maskedClientTextFrame([]byte("pipelined"))
+	t.Run("copies buffered frame prefix", func(t *testing.T) {
+		prefix := frame[:3]
+		conn := &spyHandshakeConn{reads: [][]byte{[]byte(validUpgradeRequest), prefix, frame[len(prefix):]}}
+		w, r := parsedUpgrade(t, conn)
+		readAhead, err := w.rw.Peek(len(prefix))
+		if err != nil {
+			t.Fatal(err)
+		}
+		nc, hs, err := (&gows.Upgrader{}).UpgradeHTTPNetConn(w, r)
+		if err != nil || nc != conn {
+			t.Fatalf("UpgradeHTTPNetConn returned conn %v, err %v; want the hijacked conn and no error", nc, err)
+		}
+		if !bytes.Equal(hs.Buffered, prefix) {
+			t.Fatalf("Buffered = %x, want %x", hs.Buffered, prefix)
+		}
+		if &hs.Buffered[0] == &readAhead[0] {
+			t.Fatal("Buffered aliases the hijacked reader's buffer")
+		}
+	})
 
-	tests := map[string]struct {
-		pipelined   []byte
-		post101     []byte
-		wantNilBuf  bool
-		wantMessage string
-	}{
-		"pipelined frame": {
-			pipelined:   pipelinedFrame,
-			wantMessage: "pipelined",
-		},
-		"no bytes past request": {
-			post101:     after101Frame,
-			wantNilBuf:  true,
-			wantMessage: "after-101",
-		},
+	tests := map[string]struct{ pipelined bool }{
+		"pipelined frame":       {pipelined: true},
+		"no bytes past request": {},
 	}
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			handlerDone := make(chan error, 1)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				spyW := &hijackCaptureWriter{ResponseWriter: w}
-				nc, hs, err := (&gows.Upgrader{}).UpgradeHTTPNetConn(spyW, r)
+				nc, hs, err := (&gows.Upgrader{}).UpgradeHTTPNetConn(w, r)
 				if err != nil {
 					handlerDone <- fmt.Errorf("UpgradeHTTPNetConn: %w", err)
 					return
 				}
-				defer nc.Close()
-
-				if nc == nil || nc != spyW.hijacked {
-					handlerDone <- fmt.Errorf("returned conn = %v, want exact hijacked conn %v", nc, spyW.hijacked)
+				if nc == nil {
+					handlerDone <- errors.New("UpgradeHTTPNetConn returned a nil conn")
 					return
 				}
+				defer nc.Close()
 				if hs.Path != "/ws" || hs.Query != "k=v" {
 					handlerDone <- fmt.Errorf("Path/Query = %q/%q, want /ws and k=v", hs.Path, hs.Query)
 					return
 				}
-				if tt.wantNilBuf {
-					if hs.Buffered != nil {
-						handlerDone <- fmt.Errorf("Buffered = %x (non-nil), want nil", hs.Buffered)
-						return
-					}
-				} else if hs.Buffered == nil || !bytes.Equal(hs.Buffered, tt.pipelined) {
-					handlerDone <- fmt.Errorf("Buffered = %x, want %x", hs.Buffered, tt.pipelined)
+				if !tt.pipelined && hs.Buffered != nil {
+					handlerDone <- fmt.Errorf("Buffered = %x (non-nil), want nil", hs.Buffered)
 					return
 				}
-
-				if err := nc.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-					handlerDone <- fmt.Errorf("SetDeadline: %w", err)
+				if err := nc.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					handlerDone <- fmt.Errorf("SetReadDeadline: %w", err)
 					return
 				}
-				ws := gows.NewServerConn(nc, gows.WithBuffered(hs.Buffered))
-				op, payload, err := ws.ReadMessage()
-				if err != nil {
-					handlerDone <- fmt.Errorf("ReadMessage: %w", err)
+				got, err := io.ReadAll(io.MultiReader(bytes.NewReader(hs.Buffered), nc))
+				if err != nil || !bytes.Equal(got, frame) {
+					handlerDone <- fmt.Errorf("frame after upgrade = %x, err %v; want %x", got, err, frame)
 					return
 				}
-				if op != gows.OpcodeText || string(payload) != tt.wantMessage {
-					handlerDone <- fmt.Errorf("ReadMessage = (%v, %q), want (OpcodeText, %q)", op, payload, tt.wantMessage)
-					return
-				}
-				handlerDone <- ws.WriteMessage(gows.OpcodeText, payload)
+				handlerDone <- nil
 			}))
 			t.Cleanup(srv.Close)
 
@@ -325,27 +303,26 @@ func TestUpgradeHTTPNetConn(t *testing.T) {
 				"Connection: Upgrade\r\n" +
 				"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
 				"Sec-WebSocket-Version: 13\r\n\r\n"
-			wire := append([]byte(req), tt.pipelined...)
+			wire := []byte(req)
+			if tt.pipelined {
+				wire = append(wire, frame...)
+			}
 			if _, err := clientConn.Write(wire); err != nil {
 				t.Fatalf("write request: %v", err)
 			}
 
 			respBuf := readRawHeaderBlock(t, clientConn)
-			respHdr, afterHdr, ok := bytes.Cut(respBuf, []byte("\r\n\r\n"))
-			if !ok || !bytes.HasPrefix(respHdr, []byte("HTTP/1.1 101 Switching Protocols\r\n")) {
+			if !bytes.HasPrefix(respBuf, []byte("HTTP/1.1 101 Switching Protocols\r\n")) {
 				t.Fatalf("response header = %q, want 101 Switching Protocols", respBuf)
 			}
 
-			if len(tt.post101) > 0 {
-				if _, err := clientConn.Write(tt.post101); err != nil {
+			if !tt.pipelined {
+				if _, err := clientConn.Write(frame); err != nil {
 					t.Fatalf("write post-101 frame: %v", err)
 				}
 			}
-
-			clientWS := gows.NewClientConn(clientConn, gows.WithBuffered(afterHdr))
-			op, echoed, err := clientWS.ReadMessage()
-			if err != nil || op != gows.OpcodeText || string(echoed) != tt.wantMessage {
-				t.Fatalf("client ReadMessage = (%v, %q, %v), want (OpcodeText, %q, nil)", op, echoed, err, tt.wantMessage)
+			if err := clientConn.Close(); err != nil {
+				t.Fatal(err)
 			}
 
 			select {
