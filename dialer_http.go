@@ -320,7 +320,7 @@ func (t *connTrace) last() net.Conn {
 	return t.conn
 }
 
-// httpConn is the net.Conn [Dialer.Dial] returns on the [Dialer.HTTPClient]
+// httpConn is the net.Conn [Dialer.DialNetConn] returns on the [Dialer.HTTPClient]
 // path. Reads, writes, and Close go through the 101 response body, which
 // first yields any bytes the transport buffered past the response;
 // deadlines and addresses go to the connection the transport reported,
