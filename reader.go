@@ -518,11 +518,9 @@ func (c *Conn) ioError(err error) error {
 	return err
 }
 
-// errStreamReaderStale is the sticky error a [Conn.NextReader] reader's Read
-// returns once it has been superseded -- by a later NextReader, a
-// [Conn.ReadMessage], or a [Conn.Close] that ends the connection or finds it
-// already closed. Because the invalidation swaps the Conn's active reader, it
-// can never be undone, so the error is permanently sticky for that reader.
+// errStreamReaderStale is the error a stream reader keeps returning once the
+// same Conn starts another message read, or [Conn.Close] ends the connection
+// or finds it already closed.
 var errStreamReaderStale = errors.New("gows: stream reader superseded by a later read")
 
 // messageReader streams one inbound data message's payload through the

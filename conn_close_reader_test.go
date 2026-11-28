@@ -125,11 +125,25 @@ func TestCloseStreamReaderAfterReadError(t *testing.T) {
 		t.Fatal(err)
 	}
 	var b [1]byte
-	for range 2 {
-		if n, err := r.Read(b[:]); n != 0 || !errors.Is(err, io.ErrUnexpectedEOF) {
-			t.Fatalf("Read before Close = %d, %v; want 0, unexpected EOF", n, err)
+	n, readErr := r.Read(b[:])
+	if n != 0 || !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		t.Fatalf("initial Read = %d, %v; want 0, unexpected EOF", n, readErr)
+	}
+	check := func(method string, err error) {
+		t.Helper()
+		if err != readErr {
+			t.Fatalf("%s = %v; want original error %v", method, err, readErr)
+		}
+		if n, err := r.Read(b[:]); n != 0 || err != readErr {
+			t.Fatalf("Read after %s = %d, %v; want 0, %v", method, n, err, readErr)
 		}
 	}
+	_, _, err = c.ReadMessage()
+	check("ReadMessage", err)
+	_, _, err = c.NextReader()
+	check("NextReader", err)
+	_, _, err = c.ReadMessageContext(t.Context())
+	check("ReadMessageContext", err)
 	if err := c.Close(t.Context(), CloseNormalClosure, ""); err != nil {
 		t.Fatal(err)
 	}
