@@ -4,7 +4,7 @@ go 1.26
 
 require (
 	github.com/klauspost/compress v1.19.0
-	github.com/zchee/gows v0.1.0
+	github.com/zchee/gows v0.1.2-0.20261128222919-0c874cdd5967
 )
 
 // This module is published on its own tag and must resolve gows from the
