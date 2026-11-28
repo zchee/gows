@@ -1,0 +1,235 @@
+// Copyright 2026 The gows Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package gows_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"time"
+
+	"github.com/zchee/gows"
+)
+
+func greeting(w http.ResponseWriter, r *http.Request) {
+	c, _, err := gows.UpgradeHTTP(w, r)
+	if err != nil {
+		return
+	}
+	defer c.CloseNow()
+	_ = c.WriteMessage(gows.OpcodeText, []byte("hello"))
+}
+
+func ExampleDial() {
+	srv := httptest.NewServer(http.HandlerFunc(greeting))
+	defer srv.Close()
+
+	c, _, err := gows.Dial(context.Background(), "ws://"+srv.Listener.Addr().String(), gows.WithReadLimit(1<<20))
+	if err != nil {
+		panic(err)
+	}
+	defer c.CloseNow()
+	_, msg, err := c.ReadMessage()
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(string(msg))
+	// Output: hello
+}
+
+func ExampleDialer_Dial_httpClient() {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "room is private", http.StatusForbidden)
+	}))
+	defer srv.Close()
+
+	// The supplied client trusts the server's TLS certificate.
+	d := gows.Dialer{HTTPClient: srv.Client(), MaxErrorBodyBytes: 256}
+	c, _, err := d.Dial(context.Background(), "wss://"+srv.Listener.Addr().String()+"/room")
+	if refused, ok := errors.AsType[*gows.UnexpectedStatusError](err); ok {
+		fmt.Printf("HTTP %d: %s", refused.StatusCode, refused.Body)
+		return
+	}
+	if err != nil {
+		panic(err)
+	}
+	defer c.CloseNow()
+	// Output: HTTP 403: room is private
+}
+
+func ExampleDialer_DialNetConn() {
+	srv := httptest.NewServer(http.HandlerFunc(greeting))
+	defer srv.Close()
+
+	var d gows.Dialer
+	nc, hs, err := d.DialNetConn(context.Background(), "ws://"+srv.Listener.Addr().String())
+	if err != nil {
+		panic(err)
+	}
+	// WithHandshake preserves any frame bytes already read during the upgrade.
+	c := gows.NewClientConn(nc, gows.WithHandshake(hs))
+	defer c.CloseNow()
+	_, msg, err := c.ReadMessage()
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(string(msg))
+	// Output: hello
+}
+
+func ExampleUpgrader_Upgrade() {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic(err)
+	}
+	defer ln.Close()
+	clientDone := make(chan error, 1)
+	go func() {
+		c, _, err := gows.Dial(context.Background(), "ws://"+ln.Addr().String()+"/chat")
+		if err == nil {
+			err = c.CloseNow()
+		}
+		clientDone <- err
+	}()
+
+	nc, err := ln.Accept()
+	if err != nil {
+		panic(err)
+	}
+	var up gows.Upgrader
+	c, hs, err := up.Upgrade(nc, gows.WithReadLimit(1<<20))
+	if err != nil {
+		nc.Close() // Upgrade leaves the transport open on failure.
+		panic(err)
+	}
+	defer c.CloseNow()
+	if err := <-clientDone; err != nil {
+		panic(err)
+	}
+	fmt.Println(hs.Path)
+	// Output: /chat
+}
+
+func ExampleUpgrader_UpgradeHTTP() {
+	up := gows.Upgrader{Subprotocols: []string{"chat"}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, _, err := up.UpgradeHTTP(w, r)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		_ = c.Serve(func(op gows.Opcode, msg []byte) error {
+			return c.WriteMessageBuffered(op, msg)
+		})
+	}))
+	defer srv.Close()
+
+	d := gows.Dialer{Subprotocols: []string{"chat"}}
+	c, hs, err := d.Dial(context.Background(), "ws://"+srv.Listener.Addr().String())
+	if err != nil {
+		panic(err)
+	}
+	defer c.CloseNow()
+	if err := c.WriteMessage(gows.OpcodeText, []byte("hi")); err != nil {
+		panic(err)
+	}
+	_, msg, err := c.ReadMessage()
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("%s: %s\n", hs.Subprotocol, msg)
+	// Output: chat: hi
+}
+
+func ExampleConn_Close() {
+	a, b := net.Pipe()
+	c, peer := gows.NewClientConn(a), gows.NewServerConn(b)
+	defer peer.CloseNow()
+	peerErr := make(chan error, 1)
+	go func() {
+		_, _, err := peer.ReadMessage() // Reading a Close frame sends the reply.
+		peerErr <- err
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := c.Close(ctx, gows.CloseNormalClosure, "bye"); err != nil {
+		panic(err)
+	}
+	err := <-peerErr
+	closed, ok := errors.AsType[*gows.CloseError](err)
+	if !ok {
+		panic(fmt.Errorf("expected a peer Close frame, got %v", err))
+	}
+	fmt.Printf("%d: %s\n", closed.Code, closed.Reason)
+	// Output: 1000: bye
+}
+
+func ExampleConn_CloseNow() {
+	a, peer := net.Pipe()
+	defer peer.Close()
+	c := gows.NewClientConn(a)
+	readErr := make(chan error, 1)
+	go func() {
+		_, _, err := c.ReadMessage()
+		readErr <- err
+	}()
+
+	// No peer reply is needed to stop the reader.
+	if err := c.CloseNow(); err != nil {
+		panic(err)
+	}
+	fmt.Println("reader closed:", errors.Is(<-readErr, net.ErrClosed))
+	// Output: reader closed: true
+}
+
+func ExampleConn_NetConn() {
+	srv := httptest.NewServer(http.HandlerFunc(greeting))
+	defer srv.Close()
+	c, _, err := gows.Dial(context.Background(), "ws://"+srv.Listener.Addr().String())
+	if err != nil {
+		panic(err)
+	}
+	defer c.CloseNow()
+
+	// Inspect the transport, but read and write messages through c.
+	fmt.Println(c.NetConn().RemoteAddr().Network())
+	// Output: tcp
+}
+
+func ExampleConn_WriteMessage_retainedError() {
+	a, peer := net.Pipe()
+	defer peer.Close()
+	c := gows.NewClientConn(a)
+	defer c.CloseNow()
+
+	// An already expired deadline makes the first write fail immediately.
+	if err := c.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+		panic(err)
+	}
+	err := c.WriteMessage(gows.OpcodeText, []byte("first"))
+	again := c.WriteMessage(gows.OpcodeText, []byte("second"))
+	fmt.Println("deadline exceeded:", errors.Is(err, os.ErrDeadlineExceeded))
+	fmt.Println("same error:", again == err)
+	fmt.Println("connection closed:", errors.Is(again, net.ErrClosed))
+	// Output:
+	// deadline exceeded: true
+	// same error: true
+	// connection closed: true
+}
