@@ -22,6 +22,33 @@ import (
 	"github.com/zchee/gows"
 )
 
+func TestOpcodeString(t *testing.T) {
+	tests := map[string]struct {
+		op   gows.Opcode
+		want string
+	}{
+		"success: continuation":                       {gows.OpcodeContinuation, "continuation"},
+		"success: text":                               {gows.OpcodeText, "text"},
+		"success: binary":                             {gows.OpcodeBinary, "binary"},
+		"success: close":                              {gows.OpcodeClose, "close"},
+		"success: ping":                               {gows.OpcodePing, "ping"},
+		"success: pong":                               {gows.OpcodePong, "pong"},
+		"success: reserved data":                      {0x3, "opcode(0x3)"},
+		"success: reserved control":                   {0xb, "opcode(0xb)"},
+		"success: undefined value with a high nibble": {0xf3, "opcode(0xf3)"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := tt.op.String(); got != tt.want {
+				t.Errorf("Opcode(%d).String() = %q, want %q", tt.op, got, tt.want)
+			}
+		})
+	}
+	if got := fmt.Sprintf("%d", gows.OpcodeBinary); got != "2" {
+		t.Errorf("decimal binary opcode = %q, want 2", got)
+	}
+}
+
 func TestOpcodeClassification(t *testing.T) {
 	tests := map[string]struct {
 		op          gows.Opcode

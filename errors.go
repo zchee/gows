@@ -144,12 +144,13 @@ var (
 	// which condition failed.
 	ErrUnsupportedHTTPTransport = errors.New("gows: HTTP client transport did not hand over the upgraded connection")
 	// ErrHTTPRequestFailed indicates that the handshake request sent
-	// through a [Dialer.HTTPClient] failed with an error [Dialer.Dial]
-	// does not pass on, because net/http's text for it can quote what the
-	// peer sent: a malformed response line or header, an unparseable
-	// Location value (userinfo included), a proxy's refusal reason. The
-	// original error is dropped, not wrapped. Dial passes on only what the
-	// native path also reports: the dial context's error and cause,
+	// through a [Dialer.HTTPClient] failed with an error whose text
+	// [Dialer.Dial] omits because net/http can quote what the peer sent:
+	// a malformed response line or header, an unparseable Location value
+	// (userinfo included), or a proxy's refusal reason. Dial drops the
+	// original error unless [Dialer.ExposeHTTPClientError] is set.
+	// By default Dial passes on only what the native path also reports:
+	// the dial context's error and cause,
 	// network errors ([*net.OpError], [*net.DNSError]), the TLS handshake
 	// error or [net/http.ErrSchemeMismatch], an early end of the response
 	// ([io.EOF], [io.ErrUnexpectedEOF]), a transport timeout (as

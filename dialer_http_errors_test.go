@@ -19,6 +19,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -34,7 +35,7 @@ import (
 	"github.com/zchee/gows"
 )
 
-// peerSecret is text a peer controls. No error a Dial returns may carry it.
+// peerSecret is text a peer controls; the default dial error tree must omit it.
 const peerSecret = "PEERSECRET"
 
 // errorLinks returns err and every non-nil error it wraps, following both
@@ -157,7 +158,7 @@ func serveEachConn(t *testing.T, handle func(net.Conn)) string {
 
 // TestDialHTTPClientErrorsCarryNoPeerText makes the HTTP client's Do fail
 // with errors whose net/http text quotes the peer: a malformed response,
-// an unparseable Location, and a proxy's CONNECT refusal reason. Dial must
+// an unparseable Location, and a proxy's CONNECT refusal reason. By default Dial must
 // report each with ErrHTTPRequestFailed and drop the original error, so
 // the peer's text appears nowhere in the error tree.
 func TestDialHTTPClientErrorsCarryNoPeerText(t *testing.T) {
@@ -210,6 +211,114 @@ func TestDialHTTPClientErrorsCarryNoPeerText(t *testing.T) {
 			assertNoPeerText(t, err, peerSecret)
 			if !tt.pooled {
 				srv.awaitClosed(t)
+			}
+		})
+	}
+}
+
+type clientFailure struct{ cause error }
+
+func (*clientFailure) Error() string   { return "round-tripper-marker" }
+func (e *clientFailure) Unwrap() error { return e.cause }
+
+type errorTransport struct {
+	failure *clientFailure
+	cancel  context.CancelFunc
+}
+
+func (rt errorTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	if rt.cancel != nil {
+		rt.cancel()
+	}
+	return nil, rt.failure
+}
+
+func TestDialExposeHTTPClientError(t *testing.T) {
+	netErr := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	tests := map[string]struct {
+		failure *clientFailure
+		want    error
+	}{
+		"error: typed transport failure": {&clientFailure{}, gows.ErrHTTPRequestFailed},
+		"error: typed network failure":   {&clientFailure{netErr}, netErr},
+		"error: typed cancellation":      {&clientFailure{context.Canceled}, context.Canceled},
+		"error: malformed status line":   {nil, gows.ErrHTTPRequestFailed},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			target := "ws://example.test/"
+			hc := newHTTPClient(t)
+			if tt.failure == nil {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					conn, _, err := http.NewResponseController(w).Hijack()
+					if err != nil {
+						t.Errorf("hijack: %v", err)
+						return
+					}
+					defer conn.Close()
+					_, err = io.WriteString(conn, "HTTP/1.1 "+peerSecret+" Bad status\r\n\r\n")
+					if err != nil {
+						t.Errorf("write status line: %v", err)
+					}
+				}))
+				t.Cleanup(srv.Close)
+				target = wsURL(srv, "/")
+			}
+			dial := func(expose bool) error {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				if tt.failure != nil {
+					rt := errorTransport{failure: tt.failure}
+					if tt.want == context.Canceled {
+						rt.cancel = cancel
+					}
+					hc.Transport = rt
+				}
+				d := gows.Dialer{HTTPClient: hc, ExposeHTTPClientError: expose}
+				_, _, err := d.Dial(ctx, target)
+				return err
+			}
+			ordinary, exposed := dial(false), dial(true)
+			for _, err := range []error{ordinary, exposed} {
+				if !errors.Is(err, tt.want) {
+					t.Fatalf("Dial = %v, want %v", err, tt.want)
+				}
+				if tt.want == netErr {
+					if got, _ := errors.AsType[net.Error](err); got != netErr {
+						t.Fatalf("first net.Error = %T, want the retained *net.OpError", got)
+					}
+					if got, _ := errors.AsType[*net.OpError](err); got != netErr || !errors.Is(err, syscall.ECONNREFUSED) {
+						t.Fatalf("missing network error: %v", err)
+					}
+				}
+			}
+			if _, ok := errors.AsType[*url.Error](ordinary); ok {
+				t.Fatal("default exposes net/http's error")
+			}
+			if _, ok := errors.AsType[*clientFailure](ordinary); ok {
+				t.Fatal("default exposes transport's error")
+			}
+			original, ok := errors.AsType[*url.Error](exposed)
+			if !ok {
+				t.Fatalf("missing net/http error: %v", exposed)
+			}
+			marker := peerSecret
+			if tt.failure != nil {
+				marker = tt.failure.Error()
+				if got, _ := errors.AsType[*clientFailure](exposed); got != tt.failure || !errors.Is(exposed, tt.failure) {
+					t.Fatal("opt-in lost original transport error")
+				}
+			}
+			if !strings.Contains(original.Error(), marker) {
+				t.Fatalf("unwrapped error lacks marker: %v", original)
+			}
+			if got, want := exposed.Error(), ordinary.Error(); got != want || strings.Contains(got, marker) {
+				t.Errorf("Error() = %q, want %q without marker", got, want)
+			}
+			for _, format := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%X", "%d"} {
+				if got, want := fmt.Sprintf(format, exposed), fmt.Sprintf(format, ordinary); got != want || strings.Contains(got, marker) {
+					t.Errorf("format %s = %q, want %q without marker", format, got, want)
+				}
 			}
 		})
 	}

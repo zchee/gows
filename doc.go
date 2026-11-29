@@ -24,6 +24,8 @@
 // the returned [Handshake.Buffered] is nil. Use [Dialer] or [Upgrader]
 // to configure the handshake, for example to negotiate a subprotocol.
 // [Dialer.HTTPClient] sends the handshake through a caller's [net/http.Client].
+// [Dialer.ExposeHTTPClientError] adds the error returned by the client's Do
+// to the dial error's chain without changing its text.
 // The dial context bounds the handshake only. If the error includes an
 // [*UnexpectedStatusError], inspect its status code. A parsed final response
 // can also supply headers and, with a positive [Dialer.MaxErrorBodyBytes],

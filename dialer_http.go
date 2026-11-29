@@ -116,7 +116,11 @@ func (d *Dialer) dialHTTP(ctx context.Context, u *url.URL, hdr http.Header) (net
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, Handshake{}, httpDoError(ctx, target.Host, err, policyErr, &trace)
+		kept := httpDoError(ctx, target.Host, err, policyErr, &trace)
+		if d.ExposeHTTPClientError {
+			kept = &httpClientError{kept, err}
+		}
+		return nil, Handshake{}, kept
 	}
 
 	if resp.StatusCode != http.StatusSwitchingProtocols {
@@ -158,11 +162,23 @@ func (d *Dialer) dialHTTP(ctx context.Context, u *url.URL, hdr http.Header) (net
 	return &httpConn{body: body, conn: conn}, hs, nil
 }
 
-// httpDoError turns an error from the HTTP client's Do into the error Dial
-// returns. net/http's errors quote what the peer sent (a malformed status
-// line or header, a Location value with its userinfo, a proxy's refusal
-// reason), and this package's error text never carries peer-controlled
-// content, so the original error is never returned or wrapped. Only what
+// httpClientError adds the original Do error to the chain without changing the
+// ordinary dial error's text.
+type httpClientError struct {
+	error
+	original error
+}
+
+// Unwrap returns the ordinary dial error before the client's Do error.
+func (e *httpClientError) Unwrap() []error { return []error{e.error, e.original} }
+
+// Format delegates each verb to the ordinary error without formatting the original.
+func (e *httpClientError) Format(s fmt.State, verb rune) {
+	fmt.Fprintf(s, fmt.FormatString(s, verb), e.error)
+}
+
+// httpDoError builds the default dial error without wrapping the client's Do
+// error, whose text can quote the peer. Only what
 // the native path also reports is kept, each rebuilt from the part net/http
 // wrapped: the dial context's error and cause, the caller's own
 // CheckRedirect error (policyErr), the TLS handshake error the transport

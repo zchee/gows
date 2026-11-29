@@ -203,6 +203,67 @@ func ExampleConn_Close() {
 	// Output: 1000: bye
 }
 
+func ExampleConn_Close_besideReader() {
+	a, b := net.Pipe()
+	c, peer := gows.NewClientConn(a), gows.NewServerConn(b)
+	ctx, cancel := context.WithTimeout(context.Background(), exampleTimeout)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { c.CloseNow() })
+	defer stop()
+
+	go func() {
+		defer peer.CloseNow()
+		for _, text := range []string{"first", "second"} {
+			if err := peer.WriteMessage(gows.OpcodeText, []byte(text)); err != nil {
+				return
+			}
+		}
+		_, _, _ = peer.ReadMessage() // Receive the Close and reply.
+	}()
+
+	readerDone := make(chan error, 1)
+	go func() {
+		for {
+			_, payload, err := c.ReadMessage()
+			if err != nil {
+				readerDone <- err
+				return
+			}
+			fmt.Println(string(payload)) // Finish using the payload before reading again.
+		}
+	}()
+
+	writeErr := c.WriteClose(gows.CloseNormalClosure, "bye")
+	if writeErr != nil {
+		c.CloseNow() // No reply to wait for if the send failed.
+	}
+	readErr := <-readerDone // The reader no longer uses the connection or its payload.
+	closeErr := c.Close(ctx, gows.CloseNormalClosure, "bye")
+	closed, ok := errors.AsType[*gows.CloseError](readErr)
+	if !ok || closed.Sent {
+		// The reader did not accept a peer Close. Close returns nil after CloseNow,
+		// so the failure is built from what each step reported.
+		err := errors.Join(writeErr, readErr, closeErr)
+		if ctx.Err() != nil {
+			// errors.Is then matches ctx.Err() and a distinct cancellation cause.
+			err = errors.Join(ctx.Err(), context.Cause(ctx), err)
+		}
+		panic(err)
+	}
+	// A received Close gives the peer's outcome even if ctx has since ended.
+	if closed.Code != gows.CloseNormalClosure {
+		panic(readErr)
+	}
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		panic(err)
+	}
+	fmt.Println("peer close:", closed.Code)
+	// Output:
+	// first
+	// second
+	// peer close: 1000
+}
+
 func ExampleConn_CloseNow() {
 	a, peer := net.Pipe()
 	defer peer.Close()
