@@ -518,7 +518,7 @@ transport must pass the request's context on, and must not send other
 requests with it after the handshake request, or the deadlines would reach
 the wrong connection.
 
-A failed request keeps only the kinds of error the built-in path also
+By default, a failed request keeps only the kinds of error the built-in path also
 reports: the context's error and cause, network and TLS errors
 (`net/http.ErrSchemeMismatch` for a plain-HTTP answer to a `wss` dial), an
 early end of the response, a transport timeout (as
@@ -526,7 +526,9 @@ early end of the response, a transport timeout (as
 (`ErrTooManyRedirects` when the client has none). Any other failure, such
 as a malformed response, a proxy's refusal or another error of your own
 `RoundTripper`, is reported as `ErrHTTPRequestFailed` without `net/http`'s
-text, which could quote the peer.
+text, which could quote the peer. `Dialer.ExposeHTTPClientError` adds the
+client's `Do` error to the chain after the ordinary dial error. The dial
+error's text stays the same; the unwrapped error's text may quote the peer.
 
 ### Working with a `net.Conn`
 

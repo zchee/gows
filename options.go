@@ -614,8 +614,8 @@ type Dialer struct {
 	// it, where the native path rejects the response; and a 101 whose
 	// Connection header also carries "close" fails with
 	// [ErrNotConnectionUpgrade], because net/http removes that header,
-	// where the native path accepts it. When the client's Do fails, Dial keeps
-	// only the errors the native path also reports, never net/http's
+	// where the native path accepts it. By default, when the client's Do fails,
+	// Dial keeps only the errors the native path also reports, never net/http's
 	// wording of the peer's bytes: the context's error and cause, network
 	// errors, the TLS handshake error ([net/http.ErrSchemeMismatch] for a
 	// plain HTTP answer to a wss dial, where the native path reports the
@@ -630,9 +630,19 @@ type Dialer struct {
 	// error can name a host or certificate name the peer chose, such as a
 	// redirect target's host. Every other failure, such as a malformed
 	// response, a proxy's refusal, or an error of the caller's own
-	// RoundTripper, is reported as [ErrHTTPRequestFailed] without
-	// net/http's error.
+	// RoundTripper, is reported as [ErrHTTPRequestFailed]. To inspect the
+	// client's original error, set [Dialer.ExposeHTTPClientError].
 	HTTPClient *http.Client
+
+	// ExposeHTTPClientError adds the error returned by the HTTP client's Do to
+	// the dial error's chain without changing its text. [errors.Is] matches the
+	// added error. [errors.As] searches the ordinary dial error before the added
+	// error, so a matching CheckRedirect error, for example, is found first.
+	// Formatting or logging the unwrapped error can reveal text net/http quotes
+	// from the peer, such as a malformed response line or header, a Location
+	// value, or a proxy's refusal. The default is false. This field has no
+	// effect when [Dialer.HTTPClient] is nil.
+	ExposeHTTPClientError bool
 }
 
 // Handshake describes a completed WebSocket opening handshake.
