@@ -165,7 +165,7 @@ func (client *gowsClient) ReadMessage() ([]byte, error) {
 		return nil, err
 	}
 	if opcode != client.opcode {
-		return nil, fmt.Errorf("loadgen: gows received opcode %#x, want %#x", opcode, client.opcode)
+		return nil, fmt.Errorf("loadgen: gows received opcode %#x, want %#x", byte(opcode), byte(client.opcode))
 	}
 	return payload, nil
 }

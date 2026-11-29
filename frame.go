@@ -17,6 +17,7 @@ package gows
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 )
 
 // Opcode identifies the interpretation of a frame's payload, per RFC 6455
@@ -40,6 +41,26 @@ const (
 	// OpcodePong identifies a pong control frame.
 	OpcodePong Opcode = 0xA
 )
+
+// String returns the opcode's name, or opcode(0xN) for an undefined value.
+func (op Opcode) String() string {
+	switch op {
+	case OpcodeContinuation:
+		return "continuation"
+	case OpcodeText:
+		return "text"
+	case OpcodeBinary:
+		return "binary"
+	case OpcodeClose:
+		return "close"
+	case OpcodePing:
+		return "ping"
+	case OpcodePong:
+		return "pong"
+	default:
+		return fmt.Sprintf("opcode(%#x)", byte(op))
+	}
+}
 
 // IsControl reports whether op identifies a control frame (Close, Ping,
 // Pong, or a reserved control opcode). Per RFC 6455 §5.2, control opcodes
