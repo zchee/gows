@@ -513,10 +513,13 @@ func main() {
 A transport that does not report its connection through
 `net/http/httptrace`, or whose 101 response body is not writable, is refused
 with `ErrUnsupportedHTTPTransport`, because gows could not write frames
-through it or set its deadlines. A `RoundTripper` wrapped around the
-transport must pass the request's context on, and must not send other
-requests with it after the handshake request, or the deadlines would reach
-the wrong connection.
+through it or set its deadlines. When the request's client trace has a
+`GotConn` hook, a custom transport calls it with the connection carrying the
+101 response. A wrapper that replaces the request context must preserve its
+trace, cancellation and deadline; use `req.Context()` itself, or a context
+derived from it that keeps them (`context.WithValue` does,
+`context.WithoutCancel` does not). Do not send later requests with that trace, or the
+deadlines could reach the wrong connection.
 
 By default, a failed request keeps only the kinds of error the built-in path also
 reports: the context's error and cause, network and TLS errors
@@ -590,7 +593,15 @@ returns nil; it does not report an earlier write failure.
 |---|---|
 | `websocket.Dial(ctx, url, opts)` | `gows.Dial(ctx, url)` or `d.Dial(ctx, url)` with a configured `gows.Dialer`. The second result is a `gows.Handshake`, not an `*http.Response`. Check the error for `*gows.UnexpectedStatusError` to get the HTTP status when available. |
 | `websocket.Accept(w, r, opts)` | `up.UpgradeHTTP(w, r)` returns a `*gows.Conn`, `gows.Handshake`, and error. Set `up.OriginCheck` explicitly to retain an origin restriction; unlike coder's default, gows accepts every origin by default. |
-| `c.Close(code, reason)` | `c.Close(ctx, gows.CloseCode(code), reason)` only on the reading goroutine or after it returns. If another goroutine is reading, use `WriteClose` and let that reader consume the reply. |
+| `c.Read(ctx)` | `c.ReadMessageContext(ctx)` returns a payload owned by the connection until the next read or `Close`; use `bytes.Clone` to keep it. |
+| `c.Close(code, reason)` | Call `c.Close(ctx, gows.CloseCode(code), reason)` on the reader goroutine or after the reader has exited and finished using its last payload; with a separate reader, follow the [runnable `WriteClose` example](https://pkg.go.dev/github.com/zchee/gows#example-Conn.Close-BesideReader). |
+| `websocket.CloseStatus(err)` | Check `errors.AsType[*gows.CloseError](err)` and its code before treating `net.ErrClosed` as success. |
+| Invalid UTF-8 in a text message | If `ReadMessage` detects invalid UTF-8, it fails the connection with code 1007; `gows.WithSkipUTF8Validation(true)` disables that check. |
+| `c.SetReadLimit(n)` | For a positive limit, pass `gows.WithReadLimit(n)` at construction. coder uses -1 for unlimited and 0 for empty messages only; gows ignores a non-positive value, so the limit stays what it was (32 MiB by default). |
+| Dial URL | Use `ws` or `wss`, not `http` or `https`. |
+| Extra request headers | Reserved handshake headers in `Dialer.HTTPHeader` are rejected with `gows.ErrReservedHeader`, not overwritten. |
+| Custom HTTP transport | Its 101 body must support reads, writes and close, and the transport must report the connection carrying it through the request's `GotConn` trace hook. |
+| HTTP client errors | Set `Dialer.ExposeHTTPClientError` to include the original `Do` error in the dial error's chain. |
 | `c.CloseNow()` | `c.CloseNow()` closes without a WebSocket handshake, including from a goroutine other than the reader. |
 
 ### From `github.com/gorilla/websocket`

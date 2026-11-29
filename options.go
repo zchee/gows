@@ -594,6 +594,13 @@ type Dialer struct {
 	// addresses are those of the connection the transport reported through
 	// [net/http/httptrace.ClientTrace.GotConn]; Dial adds its hook to any
 	// trace already in the context and keeps the last connection reported.
+	// When the request's client trace has a GotConn hook, a custom RoundTripper
+	// calls it with the connection carrying the 101 response. A wrapper that
+	// replaces the request context must preserve its trace, cancellation and
+	// deadline: the dial context and client Timeout reach the transport through
+	// the request context. Sending the request with req.Context() itself keeps
+	// all three, and so does a context derived from it with [context.WithValue];
+	// [context.WithoutCancel] drops the cancellation and the deadline.
 	// A transport that reports no connection, or whose 101 body is not
 	// writable, fails Dial with [ErrUnsupportedHTTPTransport]. Round
 	// trippers wrapped around the transport must not send other requests

@@ -227,7 +227,8 @@ func (c *Conn) adaptReadBuffer(payloadSize int64) {
 // WithReadLimit sets the maximum reassembled message size, in bytes. A message
 // whose total payload across all fragments would exceed the limit is rejected
 // with a Close of code 1009 (Message Too Big) and [Conn.ReadMessage] returns
-// the corresponding error. A non-positive value selects the default (32 MiB).
+// the corresponding error. A non-positive value is ignored: the limit stays
+// what it was, 32 MiB by default.
 func WithReadLimit(n int64) ConnOption {
 	return func(c *connConfig) {
 		if n > 0 {
@@ -441,6 +442,8 @@ func (c *Conn) NetConn() net.Conn {
 // failed the connection for a protocol violation. It carries the close code
 // and reason. A CloseError also satisfies errors.Is(err, [net.ErrClosed]) so
 // generic "is the connection closed" checks work without type assertions.
+// Before treating [net.ErrClosed] as success, check errors.AsType[*CloseError](err)
+// and its code; otherwise a peer failure such as 1011 looks like a clean close.
 type CloseError struct {
 	// Code is the close status code (RFC 6455 §7.4). For a peer Close frame
 	// with no body it is [CloseNoStatusReceived] (1005).
@@ -673,6 +676,22 @@ func (c *Conn) WriteClose(code CloseCode, reason string) error {
 // Close on the reading goroutine or after it has returned. To send a Close frame
 // while a reader is active, use [Conn.WriteClose]; to close abruptly from any
 // goroutine, use [Conn.CloseNow]. Close returns [ErrConnMode] in frame mode.
+//
+// With a separate reader, give ctx a deadline or arrange to cancel it, and
+// use [context.AfterFunc] to call CloseNow when ctx ends. [WithCloseTimeout]
+// applies inside Close, not to WriteClose or the wait for the reader. Send the
+// frame with WriteClose; if it fails, call CloseNow rather than wait for a reply.
+// An interrupted [Conn.ReadMessage] matches [net.ErrClosed] when CloseNow breaks
+// its transport read; [Conn.ReadMessageContext] reports its context error if
+// its own context interrupts the read.
+//
+// Have one goroutine wait on a channel or WaitGroup until the reader has exited
+// and finished using its last payload, then call Close to release the buffers.
+// CloseNow wakes a blocked read, not application code still using the payload.
+// After CloseNow has run, Close returns nil in message mode whether or not
+// the peer's Close arrived, so its result does not show a handshake that was
+// cut short. To report a failure, use ctx.Err() and [context.Cause] if ctx has
+// ended, the WriteClose error, and the reader's error.
 //
 // On an open connection, code must be sendable per [ValidCloseCode]
 // ([ErrInvalidCloseCode] otherwise), and reason must be valid UTF-8
