@@ -11,7 +11,7 @@ require (
 	github.com/gobwas/ws v1.4.0
 	github.com/google/go-cmp v0.7.0
 	github.com/gorilla/websocket v1.5.3
-	github.com/klauspost/compress v1.19.0
+	github.com/klauspost/compress v1.20.2
 	github.com/lesismal/nbio v1.6.12
 	github.com/lxzan/gws v1.10.0
 	github.com/valyala/fasthttp v1.72.0

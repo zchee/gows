@@ -3,7 +3,7 @@ module github.com/zchee/gows/flatekp
 go 1.26
 
 require (
-	github.com/klauspost/compress v1.19.0
+	github.com/klauspost/compress v1.20.2
 	github.com/zchee/gows v0.2.0
 )
 
